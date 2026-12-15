@@ -4,7 +4,7 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Preferences.h>
-#include <ESP_I2S.h>
+#include <driver/i2s_std.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7789.h>
 #include <esp_rom_crc.h>
@@ -25,13 +25,13 @@
 #define ENC_DT   17
 #define ENC_SW   18
 
-// Audio I2S (PCM1808 ADC & Dual PCM5102 DAC)
+// Audio I2S (PCM1808 ADC & Dual PCM1502/PCM5102 DAC)
 #define I2S_BCLK 4
 #define I2S_LRCK 5
 #define I2S_MCLK 15  // 12.288 MHz (48kHz * 256)
 #define I2S_DIN  7   // DOUT dari PCM1808 -> ESP32
-#define I2S_DOUT1 6  // DIN ke PCM5102 #1 (OUT1 & OUT2)
-#define I2S_DOUT2 21 // DIN ke PCM5102 #2 (OUT3 & OUT4)
+#define I2S_DOUT1 6  // DIN ke PCM1502/PCM5102 #1 (OUT1 & OUT2)
+#define I2S_DOUT2 21 // DIN ke PCM1502/PCM5102 #2 (OUT3 & OUT4)
 
 // ==========================================
 // 2. KONSTANTA AUDIO & DSP
@@ -129,11 +129,12 @@ struct SystemPreset {
 // 4. OBJEK HARDWARE & VARIABEL GLOBAL
 // ==========================================
 Adafruit_ST7789 tft = Adafruit_ST7789(TFT_CS, TFT_DC, TFT_RST);
-I2SClass i2sIn;
-I2SClass i2sOut1;
-I2SClass i2sOut2;
+i2s_chan_handle_t i2sRxChan = NULL;
+i2s_chan_handle_t i2sTx1Chan = NULL;
+i2s_chan_handle_t i2sTx2Chan = NULL;
 WebServer server(80);
 Preferences prefs;
+SemaphoreHandle_t presetMutex = NULL;
 
 SystemPreset currentPreset;
 uint8_t activePresetIdx = 0; // 0..3 (P1..P4)
@@ -182,7 +183,14 @@ inline float linearToDb(float lin) {
   return 20.0f * log10f(lin);
 }
 
+inline int32_t floatToPcm32(float sample) {
+  if (sample >= 1.0f) return INT32_MAX;
+  if (sample <= -1.0f) return INT32_MIN;
+  return (int32_t)(sample * 2147483648.0f);
+}
+
 void updateAllDSPFilters() {
+  if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
   for (int ch = 0; ch < 2; ch++) {
     for (int b = 0; b < 9; b++) {
       inGEQ[ch][b].setPeaking(GEQ_FREQS[b], 1.41f, currentPreset.in[ch].geqGain[b]);
@@ -202,6 +210,7 @@ void updateAllDSPFilters() {
       outPEQ[ch][p].setPeaking(currentPreset.out[ch].peqFreq[p], currentPreset.out[ch].peqQ[p], currentPreset.out[ch].peqGain[p]);
     }
   }
+  if (presetMutex != NULL) xSemaphoreGive(presetMutex);
 }
 
 // ==========================================
@@ -250,6 +259,7 @@ void loadFactoryPreset(uint8_t idx) {
 }
 
 void savePresetToNVS(uint8_t idx) {
+  if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
   currentPreset.crc32 = esp_rom_crc32_le(0, (uint8_t*)&currentPreset, sizeof(SystemPreset) - sizeof(uint32_t));
   char key[12];
   sprintf(key, "preset_%d", idx);
@@ -257,6 +267,7 @@ void savePresetToNVS(uint8_t idx) {
   prefs.putBytes(key, &currentPreset, sizeof(SystemPreset));
   prefs.putUChar("last_idx", idx);
   prefs.end();
+  if (presetMutex != NULL) xSemaphoreGive(presetMutex);
   needSaveNVS = false;
 }
 
@@ -264,7 +275,9 @@ void loadPresetFromNVS(uint8_t idx) {
   char key[12];
   sprintf(key, "preset_%d", idx);
   prefs.begin("dlms_nvs", true);
+  if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
   size_t len = prefs.getBytes(key, &currentPreset, sizeof(SystemPreset));
+  if (presetMutex != NULL) xSemaphoreGive(presetMutex);
   prefs.end();
 
   if (len == sizeof(SystemPreset)) {
@@ -290,12 +303,14 @@ void audioDSPTask(void *pvParameters) {
   const float rampStep = 1.0f / (SAMPLE_RATE * 2.0f);
 
   while (true) {
-    size_t bytesRead = i2sIn.readBytes((char*)rxBuf, sizeof(rxBuf));
-    if (bytesRead == 0) {
+    size_t bytesRead = 0;
+    esp_err_t readErr = i2s_channel_read(i2sRxChan, (char*)rxBuf, sizeof(rxBuf), &bytesRead, portMAX_DELAY);
+    if (readErr != ESP_OK || bytesRead != sizeof(rxBuf)) {
       vTaskDelay(1);
       continue;
     }
 
+    if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
     float peakIn[2] = {0.0f, 0.0f};
     float peakOut[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
@@ -372,14 +387,18 @@ void audioDSPTask(void *pvParameters) {
         if (fabsf(sig) > peakOut[ch]) peakOut[ch] = fabsf(sig);
       }
 
-      txBuf1[i * 2]     = (int32_t)(outSample[0] * 2147483647.0f);
-      txBuf1[i * 2 + 1] = (int32_t)(outSample[1] * 2147483647.0f);
-      txBuf2[i * 2]     = (int32_t)(outSample[2] * 2147483647.0f);
-      txBuf2[i * 2 + 1] = (int32_t)(outSample[3] * 2147483647.0f);
+      txBuf1[i * 2]     = floatToPcm32(outSample[0]);
+      txBuf1[i * 2 + 1] = floatToPcm32(outSample[1]);
+      txBuf2[i * 2]     = floatToPcm32(outSample[2]);
+      txBuf2[i * 2 + 1] = floatToPcm32(outSample[3]);
     }
 
-    i2sOut1.write((uint8_t*)txBuf1, sizeof(txBuf1));
-    i2sOut2.write((uint8_t*)txBuf2, sizeof(txBuf2));
+    if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+
+    size_t bytesWritten = 0;
+    i2s_channel_write(i2sTx1Chan, (const char*)txBuf1, sizeof(txBuf1), &bytesWritten, portMAX_DELAY);
+    bytesWritten = 0;
+    i2s_channel_write(i2sTx2Chan, (const char*)txBuf2, sizeof(txBuf2), &bytesWritten, portMAX_DELAY);
 
     for (int c = 0; c < 2; c++) vuIn[c] = linearToDb(peakIn[c]);
     for (int c = 0; c < 4; c++) vuOut[c] = linearToDb(peakOut[c]);
@@ -640,12 +659,15 @@ void handleUIControls() {
       selectedMenu = (selectedMenu + diff + 9) % 9;
       drawMainMenu9Tile();
     } else if (uiScreen == 2) {
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
       float &g = currentPreset.out[activeOutCh].geqGain[subParamIdx];
       g = constrain(g + diff * 0.5f, -15.0f, 15.0f);
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
       needSaveNVS = true;
       drawGEQScreen();
     } else if (uiScreen == 3) {
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
       if (subParamIdx == 0) {
         float step = (currentPreset.out[activeOutCh].hpfFreq < 200) ? 5.0f : 25.0f;
         currentPreset.out[activeOutCh].hpfFreq = constrain(currentPreset.out[activeOutCh].hpfFreq + diff * step, 20.0f, 18000.0f);
@@ -653,11 +675,14 @@ void handleUIControls() {
         float step = (currentPreset.out[activeOutCh].lpfFreq < 500) ? 10.0f : 100.0f;
         currentPreset.out[activeOutCh].lpfFreq = constrain(currentPreset.out[activeOutCh].lpfFreq + diff * step, 40.0f, 20000.0f);
       }
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
       needSaveNVS = true;
       drawXoverScreen();
     } else if (uiScreen == 4) {
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
       currentPreset.out[activeOutCh].limThreshDB = constrain(currentPreset.out[activeOutCh].limThreshDB + diff * 0.5f, -24.0f, 0.0f);
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       needSaveNVS = true;
       drawLimiterScreen();
     }
@@ -882,6 +907,11 @@ setInterval(()=>{
 </script></body></html>
 )rawliteral";
 
+inline float clampFloat(float value, float low, float high) {
+  if (isnan(value) || isinf(value)) return low;
+  return constrain(value, low, high);
+}
+
 void setupWebServer() {
   WiFi.softAP("HUDA-DSP-2X4"); // IP: 192.168.4.1
   server.on("/", []() { server.send_P(200, "text/html", INDEX_HTML); });
@@ -909,14 +939,16 @@ void setupWebServer() {
   server.on("/api/out", []() {
     int ch = server.arg("ch").toInt();
     if (ch >= 0 && ch < 4) {
-      if (server.hasArg("src"))   currentPreset.out[ch].routeSrc = server.arg("src").toInt();
-      if (server.hasArg("hpf"))   currentPreset.out[ch].hpfFreq = server.arg("hpf").toFloat();
-      if (server.hasArg("lpf"))   currentPreset.out[ch].lpfFreq = server.arg("lpf").toFloat();
-      if (server.hasArg("dly"))   currentPreset.out[ch].delayMs = server.arg("dly").toFloat();
-      if (server.hasArg("gain"))  currentPreset.out[ch].gainDB = server.arg("gain").toFloat();
-      if (server.hasArg("lim"))   currentPreset.out[ch].limThreshDB = server.arg("lim").toFloat();
-      if (server.hasArg("mute"))  currentPreset.out[ch].mute = server.arg("mute").toInt();
-      if (server.hasArg("phase")) currentPreset.out[ch].phaseInvert = server.arg("phase").toInt();
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+      if (server.hasArg("src"))   currentPreset.out[ch].routeSrc = constrain(server.arg("src").toInt(), 0, 2);
+      if (server.hasArg("hpf"))   currentPreset.out[ch].hpfFreq = clampFloat(server.arg("hpf").toFloat(), 20.0f, 18000.0f);
+      if (server.hasArg("lpf"))   currentPreset.out[ch].lpfFreq = clampFloat(server.arg("lpf").toFloat(), 40.0f, 20000.0f);
+      if (server.hasArg("dly"))   currentPreset.out[ch].delayMs = clampFloat(server.arg("dly").toFloat(), 0.0f, MAX_DELAY_MS);
+      if (server.hasArg("gain"))  currentPreset.out[ch].gainDB = clampFloat(server.arg("gain").toFloat(), -24.0f, 12.0f);
+      if (server.hasArg("lim"))   currentPreset.out[ch].limThreshDB = clampFloat(server.arg("lim").toFloat(), -24.0f, 0.0f);
+      if (server.hasArg("mute"))  currentPreset.out[ch].mute = server.arg("mute").toInt() != 0;
+      if (server.hasArg("phase")) currentPreset.out[ch].phaseInvert = server.arg("phase").toInt() != 0;
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
       needSaveNVS = true;
       lastEditTime = millis();
@@ -928,7 +960,25 @@ void setupWebServer() {
     int ch = server.arg("ch").toInt();
     int b  = server.arg("b").toInt();
     if (ch >= 0 && ch < 4 && b >= 0 && b < 9) {
-      currentPreset.out[ch].geqGain[b] = server.arg("g").toFloat();
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+      currentPreset.out[ch].geqGain[b] = clampFloat(server.arg("g").toFloat(), -15.0f, 15.0f);
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+      updateAllDSPFilters();
+      needSaveNVS = true;
+      lastEditTime = millis();
+    }
+    server.send(200, "text/plain", "OK");
+  });
+
+  server.on("/api/peq", []() {
+    int ch = server.arg("ch").toInt();
+    int p  = server.arg("b").toInt();
+    if (ch >= 0 && ch < 4 && p >= 0 && p < 5) {
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+      if (server.hasArg("freq")) currentPreset.out[ch].peqFreq[p] = clampFloat(server.arg("freq").toFloat(), 20.0f, 20000.0f);
+      if (server.hasArg("q")) currentPreset.out[ch].peqQ[p] = clampFloat(server.arg("q").toFloat(), 0.2f, 20.0f);
+      if (server.hasArg("g")) currentPreset.out[ch].peqGain[p] = clampFloat(server.arg("g").toFloat(), -15.0f, 15.0f);
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
       needSaveNVS = true;
       lastEditTime = millis();
@@ -939,8 +989,12 @@ void setupWebServer() {
   server.on("/api/in", []() {
     int ch = server.arg("ch").toInt();
     if (ch >= 0 && ch < 2) {
-      currentPreset.in[ch].gainDB = server.arg("gain").toFloat();
-      currentPreset.in[ch].gateThreshDB = server.arg("gate").toFloat();
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+      currentPreset.in[ch].gainDB = clampFloat(server.arg("gain").toFloat(), -24.0f, 12.0f);
+      currentPreset.in[ch].gateThreshDB = clampFloat(server.arg("gate").toFloat(), -80.0f, -20.0f);
+      if (server.hasArg("mute")) currentPreset.in[ch].mute = server.arg("mute").toInt() != 0;
+      if (server.hasArg("phase")) currentPreset.in[ch].phaseInvert = server.arg("phase").toInt() != 0;
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       needSaveNVS = true;
       lastEditTime = millis();
     }
@@ -949,7 +1003,9 @@ void setupWebServer() {
 
   server.on("/api/preset", []() {
     if (server.hasArg("idx")) {
-      activePresetIdx = constrain(server.arg("idx").toInt(), 0, 3);
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+      activePresetIdx = (uint8_t)constrain(server.arg("idx").toInt(), 0, 3);
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       loadPresetFromNVS(activePresetIdx);
       if (uiScreen == 0) tft.fillScreen(ST77XX_BLACK);
     }
@@ -969,6 +1025,7 @@ void setupWebServer() {
 // ==========================================
 void setup() {
   Serial.begin(115200);
+  presetMutex = xSemaphoreCreateMutex();
 
   pinMode(ENC_CLK, INPUT_PULLUP);
   pinMode(ENC_DT, INPUT_PULLUP);
@@ -981,28 +1038,74 @@ void setup() {
   drawBootSplash();
 
   prefs.begin("dlms_nvs", true);
-  activePresetIdx = prefs.getUChar("last_idx", 0);
+  uint8_t storedPresetIdx = prefs.getUChar("last_idx", 0);
+  activePresetIdx = (uint8_t)constrain(storedPresetIdx, 0, 3);
   prefs.end();
   loadPresetFromNVS(activePresetIdx);
 
-  i2sIn.setPins(I2S_BCLK, I2S_LRCK, -1, I2S_DIN, I2S_MCLK);
-  i2sIn.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  i2s_chan_config_t masterCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+  masterCfg.dma_desc_num = 6;
+  masterCfg.dma_frame_num = 64;
+  i2s_std_config_t masterStd = {
+    .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
+    .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
+    .gpio_cfg = {
+      .mclk = (gpio_num_t)I2S_MCLK,
+      .bclk = (gpio_num_t)I2S_BCLK,
+      .ws = (gpio_num_t)I2S_LRCK,
+      .dout = (gpio_num_t)I2S_DOUT1,
+      .din = (gpio_num_t)I2S_DIN,
+      .invert_flags = {0}
+    }
+  };
+  bool masterI2SReady = i2s_new_channel(&masterCfg, &i2sTx1Chan, &i2sRxChan) == ESP_OK;
+  if (masterI2SReady) {
+    masterI2SReady =
+      i2s_channel_init_std_mode(i2sTx1Chan, &masterStd) == ESP_OK &&
+      i2s_channel_init_std_mode(i2sRxChan, &masterStd) == ESP_OK &&
+      i2s_channel_enable(i2sTx1Chan) == ESP_OK &&
+      i2s_channel_enable(i2sRxChan) == ESP_OK;
+  }
+  if (!masterI2SReady) {
+    Serial.println("I2S master RX/TX initialization failed");
+  }
 
-  i2sOut1.setPins(I2S_BCLK, I2S_LRCK, I2S_DOUT1, -1, -1);
-  i2sOut1.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  i2s_chan_config_t slaveCfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_1, I2S_ROLE_SLAVE);
+  slaveCfg.dma_desc_num = 6;
+  slaveCfg.dma_frame_num = 64;
+  i2s_std_config_t slaveStd = {
+    .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE),
+    .slot_cfg = I2S_STD_PHILIP_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
+    .gpio_cfg = {
+      .mclk = (gpio_num_t)-1,
+      .bclk = (gpio_num_t)I2S_BCLK,
+      .ws = (gpio_num_t)I2S_LRCK,
+      .dout = (gpio_num_t)I2S_DOUT2,
+      .din = (gpio_num_t)-1,
+      .invert_flags = {0}
+    }
+  };
+  bool slaveI2SReady = i2s_new_channel(&slaveCfg, &i2sTx2Chan, NULL) == ESP_OK;
+  if (slaveI2SReady) {
+    slaveI2SReady =
+      i2s_channel_init_std_mode(i2sTx2Chan, &slaveStd) == ESP_OK &&
+      i2s_channel_enable(i2sTx2Chan) == ESP_OK;
+  }
+  if (!slaveI2SReady) {
+    Serial.println("I2S slave TX initialization failed");
+  }
 
-  i2sOut2.setPins(I2S_BCLK, I2S_LRCK, I2S_DOUT2, -1, -1);
-  i2sOut2.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
-
-  xTaskCreatePinnedToCore(
-    audioDSPTask,
-    "AudioDSP",
-    16384,
-    NULL,
-    configMAX_PRIORITIES - 1,
-    NULL,
-    1
-  );
+  if (masterI2SReady && slaveI2SReady) {
+    xTaskCreatePinnedToCore(
+      audioDSPTask,
+      "AudioDSP",
+      16384,
+      NULL,
+      configMAX_PRIORITIES - 1,
+      NULL,
+      1
+    );
+  }
 
   setupWebServer();
   tft.fillScreen(ST77XX_BLACK);
