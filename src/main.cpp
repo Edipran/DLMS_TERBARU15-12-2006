@@ -186,6 +186,8 @@ uint8_t activeInCh = 0;
 uint8_t subParamIdx = 0;
 unsigned long btnDownTime = 0;
 bool btnHeld = false;
+uint8_t copyTargetOut = 1;
+bool copyConfirmArmed = false;
 
 bool needSaveNVS = false;
 bool webTaskRunning = false;
@@ -574,7 +576,7 @@ void drawMainMenu9Tile() {
   const char* tiles[9] = {
     "BACK VU", "MATRIX", "INPUT A/B",
     "OUT 1-4", "X-OVER", "GEQ 9-BND",
-    "LIMITER", "PRESET", "SYSTEM"
+    "LIMITER", "COPY CH", "SYSTEM"
   };
 
   for (int i = 0; i < 9; i++) {
@@ -800,6 +802,31 @@ void drawSystemScreen() {
   tft.print("Changes auto-save to active preset");
 }
 
+void drawCopyScreen() {
+  tft.fillScreen(ST77XX_BLACK);
+  tft.fillRect(0, 0, 320, 28, 0x18E3);
+  tft.setTextColor(ST77XX_CYAN);
+  tft.setTextSize(2);
+  tft.setCursor(8, 6);
+  tft.print("COPY OUTPUT");
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setCursor(12, 58);
+  tft.printf("Source: OUT %u", activeOutCh + 1);
+  tft.setCursor(12, 90);
+  if (copyTargetOut == 4) tft.print("Destination: ALL OUTPUTS");
+  else tft.printf("Destination: OUT %u", copyTargetOut + 1);
+  tft.setTextSize(1);
+  tft.setTextColor(subParamIdx == 0 ? ST77XX_YELLOW : ST77XX_WHITE);
+  tft.setCursor(12, 132);
+  tft.print("Turn to select destination");
+  tft.setTextColor(subParamIdx == 1 ? ST77XX_YELLOW : ST77XX_WHITE);
+  tft.setCursor(12, 151);
+  tft.print(copyConfirmArmed ? "Click again to CONFIRM copy" : "Click: continue, then click twice to copy");
+  tft.setTextColor(ST77XX_CYAN);
+  tft.setCursor(12, 186);
+  tft.print("EQ/crossover included; hold to cancel");
+}
+
 void handleUIControls() {
   static int lastEnc = 0;
   int diff = encoderPos - lastEnc;
@@ -869,6 +896,13 @@ void handleUIControls() {
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       needSaveNVS = true;
       drawSystemScreen();
+    } else if (uiScreen == 7 && subParamIdx == 0) {
+      int next = (int)copyTargetOut + diff;
+      next = ((next % 5) + 5) % 5;
+      while (next == activeOutCh) next = (next + (diff > 0 ? 1 : 4)) % 5;
+      copyTargetOut = (uint8_t)next;
+      copyConfirmArmed = false;
+      drawCopyScreen();
     }
   }
 
@@ -899,6 +933,13 @@ void handleUIControls() {
         else if (selectedMenu == 4) { uiScreen = 3; subParamIdx = 0; drawXoverScreen(); }
         else if (selectedMenu == 5) { uiScreen = 2; subParamIdx = 0; drawGEQScreen(); }
         else if (selectedMenu == 6) { uiScreen = 4; subParamIdx = 0; drawLimiterScreen(); }
+        else if (selectedMenu == 7) {
+          uiScreen = 7;
+          subParamIdx = 0;
+          copyTargetOut = activeOutCh == 0 ? 1 : 0;
+          copyConfirmArmed = false;
+          drawCopyScreen();
+        }
         else if (selectedMenu == 8) { uiScreen = 6; subParamIdx = 0; drawSystemScreen(); }
       } else if (uiScreen == 2) {
         subParamIdx = (subParamIdx + 1) % 9;
@@ -912,6 +953,32 @@ void handleUIControls() {
       } else if (uiScreen == 6) {
         subParamIdx = (subParamIdx + 1) % 4;
         drawSystemScreen();
+      } else if (uiScreen == 7) {
+        if (subParamIdx == 0) {
+          subParamIdx = 1;
+          copyConfirmArmed = false;
+        } else if (!copyConfirmArmed) {
+          copyConfirmArmed = true;
+        } else {
+          if (copyTargetOut != activeOutCh) {
+            if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+            OutputParams source = currentPreset.out[activeOutCh];
+            if (copyTargetOut == 4) {
+              for (int ch = 0; ch < 4; ch++) if (ch != activeOutCh) currentPreset.out[ch] = source;
+            } else {
+              currentPreset.out[copyTargetOut] = source;
+            }
+            if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+            updateAllDSPFilters();
+            needSaveNVS = true;
+            lastEditTime = millis();
+          }
+          uiScreen = 0;
+          copyConfirmArmed = false;
+          drawVUScreen();
+          return;
+        }
+        drawCopyScreen();
       }
     }
   }
@@ -1072,7 +1139,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
 <script>
 function buildPeqControls(containerId, kind){
-  let html='';
+  let html='<div class="peq-row"><b>Band</b><b>Freq Hz</b><b>Q</b><b>Gain</b></div>';
   for(let b=0;b<9;b++){
     html += `<div class="peq-row"><b>${b+1}</b>
       <input type="number" id="${kind}Freq${b}" min="16" max="20000" step="0.5" value="${[32,64,125,250,500,1000,2000,4000,8000][b]}" aria-label="Frequency band ${b+1}" onchange="updatePeq('${kind}',${b},'freq',this.value)">

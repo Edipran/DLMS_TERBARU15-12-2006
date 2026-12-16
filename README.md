@@ -13,7 +13,7 @@ Firmware Digital Loudspeaker Management System (DLMS) 2-Input 4-Output berbasis 
 ## Fitur DSP
 - Input L/R: gain ±12 dB, mute, phase invert, input modes Stereo / B=A / A+B, 9-band parametric EQ, noise gate, limiter dengan threshold, ratio, attack, dan release.
 - Output 1–4: matrix routing, gain ±12 dB, mute, phase invert, delay 0–300 ms, crossover HPF/LPF dengan Linkwitz–Riley/Butterworth/Bessel dan slope 12/24/48 dB per octave, 9-band parametric EQ, noise gate, limiter, serta master volume 0 sampai -60 dB.
-- Preset menyimpan parameter semua kanal; input/output link membagikan gain dan mute tanpa menggabungkan EQ atau crossover. Web UI menyediakan salin kanal ke kanal lain atau ke semua output.
+- Preset menyimpan parameter semua kanal; input/output link membagikan gain dan mute tanpa menggabungkan EQ atau crossover. Web UI menyediakan salin kanal ke kanal lain/semua output; TFT juga menyediakan salin output dengan konfirmasi klik.
 - Buka web UI di `http://192.168.4.1`; perubahan tersimpan otomatis setelah jeda, dan tersedia tombol simpan preset aktif.
 
 ## Struktur Folder
