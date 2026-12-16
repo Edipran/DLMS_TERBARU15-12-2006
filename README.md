@@ -9,6 +9,7 @@ Firmware Digital Loudspeaker Management System (DLMS) 2-Input 4-Output berbasis 
 - I2S1 menjadi slave TX menggunakan BCLK dan LRCLK dari I2S0.
 - Format slot: 32-bit stereo I2S Philips.
 - Firmware/display wiring tetap untuk ST7789 240×320; tidak kompatibel langsung dengan ST7796 320×480.
+- TFT: MATRIX mengatur sumber sinyal per output; menu Input menampilkan pilihan Input A dan Input B dan tiap kanal dapat disetel sendiri. Menu pengaturan memperbarui area terkait tanpa menghapus seluruh layar. Splash menampilkan `SHELIN_AUDIO` biru dengan animasi masuk dari kiri.
 
 ## Fitur DSP
 - Input L/R: gain ±12 dB, mute, phase invert, input modes Stereo / B=A / A+B, 9-band parametric EQ, noise gate, limiter dengan threshold, ratio, attack, dan release.

@@ -531,41 +531,26 @@ void IRAM_ATTR isrEncoder() {
 // ==========================================
 void drawBootSplash() {
   tft.fillScreen(ST77XX_BLACK);
-  for (int angle = 20; angle < 160; angle += 2) {
-    float a0 = angle * DEG_TO_RAD;
-    float a1 = (angle + 2) * DEG_TO_RAD;
-    int x0 = 160 + (int)(142.0f * cosf(a0));
-    int y0 = 82 + (int)(52.0f * sinf(a0));
-    int x1 = 160 + (int)(142.0f * cosf(a1));
-    int y1 = 82 + (int)(52.0f * sinf(a1));
-    tft.drawLine(x0, y0, x1, y1, ST77XX_YELLOW);
+  const char* logo = "SHELIN_AUDIO";
+  const int textWidth = 144;
+  const int targetX = (320 - textWidth) / 2;
+  int previousX = -textWidth;
+  tft.setTextSize(2);
+  for (int x = -textWidth; x <= targetX; x += 8) {
+    if (x > -textWidth) tft.fillRect(previousX - 3, 90, textWidth + 12, 40, ST77XX_BLACK);
+    tft.setTextColor(0x001F);
+    tft.setCursor(x + 2, 98);
+    tft.print(logo);
+    tft.setTextColor(0x03FF);
+    tft.setCursor(x + 1, 97);
+    tft.print(logo);
+    tft.setTextColor(0x7DFF);
+    tft.setCursor(x, 96);
+    tft.print(logo);
+    previousX = x;
+    delay(18);
   }
-  for (int angle = 200; angle < 340; angle += 2) {
-    float a0 = angle * DEG_TO_RAD;
-    float a1 = (angle + 2) * DEG_TO_RAD;
-    int x0 = 160 + (int)(142.0f * cosf(a0));
-    int y0 = 82 + (int)(52.0f * sinf(a0));
-    int x1 = 160 + (int)(142.0f * cosf(a1));
-    int y1 = 82 + (int)(52.0f * sinf(a1));
-    tft.drawLine(x0, y0, x1, y1, ST77XX_YELLOW);
-  }
-
-  tft.setTextSize(5);
-  tft.setTextColor(ST77XX_WHITE, ST77XX_BLACK);
-  tft.setCursor(115, 50);
-  tft.print("EDY");
-  tft.fillRect(145, 83, 4, 10, ST77XX_YELLOW);
-  tft.fillRect(152, 77, 4, 16, ST77XX_YELLOW);
-  tft.fillRect(159, 70, 4, 23, ST77XX_YELLOW);
-  tft.fillRect(166, 64, 4, 29, ST77XX_YELLOW);
-
-  tft.setTextSize(3);
-  tft.setTextColor(ST77XX_WHITE, ST77XX_BLACK);
-  tft.setCursor(79, 145);
-  tft.print("DLMS-");
-  tft.setTextColor(ST77XX_YELLOW, ST77XX_BLACK);
-  tft.print("V1.0");
-  delay(2400);
+  delay(400);
 }
 
 void drawVUScreen() {
@@ -631,20 +616,22 @@ void drawMainMenu9Tile() {
   for (uint8_t i = 0; i < 9; i++) drawMenuTile(i);
 }
 
-void drawGEQScreen() {
-  tft.fillScreen(ST77XX_BLACK);
-  tft.fillRect(0, 0, 320, 24, 0x18E3);
-  tft.setTextColor(ST77XX_WHITE);
-  tft.setTextSize(2);
-  tft.setCursor(8, 4);
-  tft.printf("GEQ 9-BAND: OUT %d", activeOutCh + 1);
-  tft.setTextSize(1);
-  tft.setTextColor(ST77XX_CYAN);
-  tft.setCursor(220, 8);
-  tft.print("[Hold: Back]");
+void drawGEQScreen(bool full = true) {
+  if (full) {
+    tft.fillScreen(ST77XX_BLACK);
+    tft.fillRect(0, 0, 320, 24, 0x18E3);
+    tft.setTextColor(ST77XX_WHITE);
+    tft.setTextSize(2);
+    tft.setCursor(8, 4);
+    tft.printf("GEQ 9-BAND: OUT %d", activeOutCh + 1);
+    tft.setTextSize(1);
+    tft.setTextColor(ST77XX_CYAN);
+    tft.setCursor(220, 8);
+    tft.print("[Hold: Back]");
+  }
 
   int zeroY = 125;
-  tft.drawFastHLine(10, zeroY, 300, 0x4208);
+  if (full) tft.drawFastHLine(10, zeroY, 300, 0x4208);
 
   const char* freqLabels[9] = {"32", "64", "125", "250", "500", "1k", "2k", "4k", "8k"};
   const uint16_t barColors[9] = {
@@ -653,6 +640,7 @@ void drawGEQScreen() {
 
   for (int b = 0; b < 9; b++) {
     int x = 14 + (b * 33);
+    if (!full) tft.fillRect(x - 1, 30, 25, 196, ST77XX_BLACK);
     float gain = currentPreset.out[activeOutCh].peqGain[b];
     int barH = map((int)(gain * 10), -150, 150, -75, 75);
 
@@ -667,6 +655,7 @@ void drawGEQScreen() {
     tft.setCursor(x, 32);
     tft.printf("%+.0f", gain);
   }
+  tft.drawFastHLine(10, zeroY, 300, 0x4208);
 }
 
 float calcXoverMagDB(int ch, float f) {
@@ -677,15 +666,18 @@ float calcXoverMagDB(int ch, float f) {
   return magHPF + magLPF;
 }
 
-void drawXoverScreen() {
-  tft.fillScreen(ST77XX_BLACK);
-  tft.fillRect(0, 0, 320, 24, 0x18E3);
-  tft.setTextColor(CH_COLORS[activeOutCh]);
-  tft.setTextSize(2);
-  tft.setCursor(8, 4);
-  tft.printf("X-OVER OUT %d (LR24)", activeOutCh + 1);
+void drawXoverScreen(bool full = true) {
+  if (full) {
+    tft.fillScreen(ST77XX_BLACK);
+    tft.fillRect(0, 0, 320, 24, 0x18E3);
+    tft.setTextColor(CH_COLORS[activeOutCh]);
+    tft.setTextSize(2);
+    tft.setCursor(8, 4);
+    tft.printf("X-OVER OUT %d (LR24)", activeOutCh + 1);
+  }
 
   int gx = 32, gy = 32, gw = 276, gh = 150;
+  if (!full) tft.fillRect(gx, gy, gw, gh + 20, ST77XX_BLACK);
   tft.drawRect(gx, gy, gw, gh, 0x4208);
 
   int y0dB = gy + 20;
@@ -738,15 +730,18 @@ void drawXoverScreen() {
   tft.printf("LPF:%.0fHz", currentPreset.out[activeOutCh].lpfFreq);
 }
 
-void drawLimiterScreen() {
-  tft.fillScreen(ST77XX_BLACK);
-  tft.fillRect(0, 0, 320, 24, 0x18E3);
-  tft.setTextColor(ST77XX_WHITE);
-  tft.setTextSize(2);
-  tft.setCursor(8, 4);
-  tft.printf("LIMITER: OUT %d", activeOutCh + 1);
+void drawLimiterScreen(bool full = true) {
+  if (full) {
+    tft.fillScreen(ST77XX_BLACK);
+    tft.fillRect(0, 0, 320, 24, 0x18E3);
+    tft.setTextColor(ST77XX_WHITE);
+    tft.setTextSize(2);
+    tft.setCursor(8, 4);
+    tft.printf("LIMITER: OUT %d", activeOutCh + 1);
+  }
 
   int bx = 25, by = 35, size = 150;
+  if (!full) tft.fillRect(bx, by, size + 1, size + 1, ST77XX_BLACK);
   tft.drawRect(bx, by, size, size, ST77XX_WHITE);
   tft.drawLine(bx, by + size, bx + size, by, 0x4208);
 
@@ -759,6 +754,7 @@ void drawLimiterScreen() {
 
   tft.setTextSize(2);
   tft.setTextColor(ST77XX_YELLOW);
+  if (!full) tft.fillRect(185, 40, 130, 55, ST77XX_BLACK);
   tft.setCursor(190, 45);
   tft.print("THRESH:");
   tft.setCursor(190, 68);
@@ -770,6 +766,7 @@ void drawLimiterScreen() {
   tft.print("GAIN REDUCTION:");
 
   tft.drawRect(190, 120, 115, 22, ST77XX_WHITE);
+  tft.fillRect(192, 122, 111, 18, ST77XX_BLACK);
   int grWidth = map(constrain((int)grOut[activeOutCh], -20, 0), 0, -20, 0, 111);
   tft.fillRect(192, 122, grWidth, 18, ST77XX_RED);
 
@@ -779,17 +776,69 @@ void drawLimiterScreen() {
   tft.printf("%.1f dB", grOut[activeOutCh]);
 }
 
-void drawInputScreen() {
+void drawMatrixScreen(bool full = true) {
+  if (full) {
+    tft.fillScreen(ST77XX_BLACK);
+    tft.fillRect(0, 0, 320, 28, 0x18E3);
+    tft.setTextColor(ST77XX_CYAN);
+    tft.setTextSize(2);
+    tft.setCursor(8, 6);
+    tft.print("MATRIX 2-IN / 4-OUT");
+    tft.setTextSize(1);
+    tft.setTextColor(ST77XX_YELLOW);
+    tft.setCursor(12, 208);
+    tft.print("Turn: route selected OUT   Click: next OUT");
+  }
+
+  const char* sources[3] = {"INPUT A", "INPUT B", "A + B MONO"};
+  for (uint8_t out = 0; out < 4; out++) {
+    int y = 38 + out * 39;
+    bool selected = out == subParamIdx;
+    tft.fillRoundRect(20, y, 280, 32, 4, selected ? ST77XX_BLUE : 0x18E3);
+    tft.drawRoundRect(20, y, 280, 32, 4, selected ? ST77XX_CYAN : 0x4208);
+    tft.setTextColor(ST77XX_WHITE);
+    tft.setTextSize(2);
+    tft.setCursor(38, y + 9);
+    tft.printf("OUT %u", out + 1);
+    tft.setTextColor(selected ? ST77XX_YELLOW : ST77XX_WHITE);
+    tft.setCursor(146, y + 9);
+    tft.print(sources[currentPreset.out[out].routeSrc]);
+  }
+}
+
+void drawInputScreen(bool full = true) {
   InputParams &in = currentPreset.in[activeInCh];
-  tft.fillScreen(ST77XX_BLACK);
+  if (full) {
+    tft.fillScreen(ST77XX_BLACK);
+    tft.setTextSize(1);
+    tft.setTextColor(ST77XX_YELLOW);
+    tft.setCursor(12, 198);
+    tft.print("Turn: adjust   Click: next parameter");
+    tft.setCursor(12, 214);
+    tft.print("Hold: back to main menu");
+  }
   tft.fillRect(0, 0, 320, 28, 0x18E3);
   tft.setTextColor(ST77XX_CYAN);
   tft.setTextSize(2);
   tft.setCursor(8, 6);
-  tft.printf("INPUT %c  PARAM %u/19", activeInCh ? 'R' : 'L', subParamIdx + 1);
+  tft.printf("INPUT SETTINGS  %u/19", subParamIdx + 1);
+
+  for (uint8_t channel = 0; channel < 2; channel++) {
+    int y = 34 + channel * 28;
+    uint16_t color = channel == activeInCh ? ST77XX_BLUE : 0x18E3;
+    tft.fillRoundRect(34, y, 252, 23, 4, color);
+    tft.drawRoundRect(34, y, 252, 23, 4, channel == activeInCh ? ST77XX_CYAN : 0x4208);
+    tft.setTextColor(ST77XX_WHITE);
+    tft.setTextSize(1);
+    tft.setCursor(52, y + 8);
+    tft.printf("INPUT %c  %s", channel == 0 ? 'A' : 'B',
+               channel == activeInCh ? "< SELECTED >" : "Click PARAM 19 to select");
+  }
+
+  tft.fillRect(0, 91, 320, 40, ST77XX_BLACK);
   tft.setTextColor(ST77XX_WHITE);
   tft.setTextSize(2);
-  tft.setCursor(12, 55);
+  tft.setCursor(12, 96);
   switch (subParamIdx) {
     case 0: tft.printf("Gain: %+.1f dB", in.gainDB); break;
     case 1: tft.printf("Noise gate: %.1f dB", in.gateThreshDB); break;
@@ -802,22 +851,19 @@ void drawInputScreen() {
       else if (subParamIdx == 15) tft.printf("Mute: %s", in.mute ? "ON" : "OFF");
       else if (subParamIdx == 16) tft.printf("Phase invert: %s", in.phaseInvert ? "ON" : "OFF");
       else if (subParamIdx == 17) tft.printf("Input mode: %s", currentPreset.inputMode == 0 ? "STEREO" : (currentPreset.inputMode == 1 ? "B=A" : "A+B MONO"));
-      else tft.printf("Input channel: %c", activeInCh ? 'B' : 'A');
+      else tft.printf("Selected input: %c", activeInCh ? 'B' : 'A');
       break;
   }
+  tft.fillRect(0, 154, 320, 28, ST77XX_BLACK);
   tft.setTextSize(1);
-  tft.setTextColor(ST77XX_YELLOW);
-  tft.setCursor(12, 105);
-  tft.print("Turn: adjust   Click: next parameter");
-  tft.setCursor(12, 125);
-  tft.print("Hold: back to main menu");
+  tft.setTextColor(ST77XX_CYAN);
   tft.setCursor(12, 160);
   tft.printf("PEQ frequency %.1f Hz, Q %.2f", in.peqFreq[subParamIdx >= 6 && subParamIdx < 15 ? subParamIdx - 6 : 0],
              in.peqQ[subParamIdx >= 6 && subParamIdx < 15 ? subParamIdx - 6 : 0]);
 }
 
-void drawSystemScreen() {
-  tft.fillScreen(ST77XX_BLACK);
+void drawSystemScreen(bool full = true) {
+  if (full) tft.fillScreen(ST77XX_BLACK);
   tft.fillRect(0, 0, 320, 28, 0x18E3);
   tft.setTextColor(ST77XX_CYAN);
   tft.setTextSize(2);
@@ -825,6 +871,7 @@ void drawSystemScreen() {
   tft.printf("SYSTEM %u/4", subParamIdx + 1);
   tft.setTextColor(ST77XX_WHITE);
   tft.setCursor(12, 58);
+  tft.fillRect(0, 48, 320, 40, ST77XX_BLACK);
   switch (subParamIdx) {
     case 0: tft.printf("Master: %.1f dB", currentPreset.masterGainDB); break;
     case 1: tft.printf("Link IN L/R: %s", currentPreset.linkInputAB ? "ON" : "OFF"); break;
@@ -838,13 +885,14 @@ void drawSystemScreen() {
   tft.print("Changes auto-save to active preset");
 }
 
-void drawCopyScreen() {
-  tft.fillScreen(ST77XX_BLACK);
+void drawCopyScreen(bool full = true) {
+  if (full) tft.fillScreen(ST77XX_BLACK);
   tft.fillRect(0, 0, 320, 28, 0x18E3);
   tft.setTextColor(ST77XX_CYAN);
   tft.setTextSize(2);
   tft.setCursor(8, 6);
   tft.print("COPY OUTPUT");
+  tft.fillRect(0, 50, 320, 60, ST77XX_BLACK);
   tft.setTextColor(ST77XX_WHITE);
   tft.setCursor(12, 58);
   tft.printf("Source: OUT %u", activeOutCh + 1);
@@ -852,6 +900,7 @@ void drawCopyScreen() {
   if (copyTargetOut == 4) tft.print("Destination: ALL OUTPUTS");
   else tft.printf("Destination: OUT %u", copyTargetOut + 1);
   tft.setTextSize(1);
+  tft.fillRect(0, 126, 320, 65, ST77XX_BLACK);
   tft.setTextColor(subParamIdx == 0 ? ST77XX_YELLOW : ST77XX_WHITE);
   tft.setCursor(12, 132);
   tft.print("Turn to select destination");
@@ -886,7 +935,7 @@ void handleUIControls() {
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
       needSaveNVS = true;
-      drawGEQScreen();
+      drawGEQScreen(false);
     } else if (uiScreen == 3) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
       if (subParamIdx == 0) {
@@ -899,13 +948,13 @@ void handleUIControls() {
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
       needSaveNVS = true;
-      drawXoverScreen();
+      drawXoverScreen(false);
     } else if (uiScreen == 4) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
       currentPreset.out[activeOutCh].limThreshDB = constrain(currentPreset.out[activeOutCh].limThreshDB + diff * 0.5f, -40.0f, 0.0f);
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       needSaveNVS = true;
-      drawLimiterScreen();
+      drawLimiterScreen(false);
     } else if (uiScreen == 5) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
       InputParams &in = currentPreset.in[activeInCh];
@@ -927,7 +976,7 @@ void handleUIControls() {
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
       needSaveNVS = true;
-      drawInputScreen();
+      drawInputScreen(false);
     } else if (uiScreen == 6) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
       if (subParamIdx == 0) currentPreset.masterGainDB = constrain(currentPreset.masterGainDB - diff * 0.5f, -60.0f, 0.0f);
@@ -936,14 +985,21 @@ void handleUIControls() {
       else currentPreset.linkOut34 = !currentPreset.linkOut34;
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       needSaveNVS = true;
-      drawSystemScreen();
+      drawSystemScreen(false);
+    } else if (uiScreen == 8) {
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+      uint8_t &source = currentPreset.out[subParamIdx].routeSrc;
+      source = (uint8_t)((source + diff % 3 + 3) % 3);
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+      needSaveNVS = true;
+      drawMatrixScreen(false);
     } else if (uiScreen == 7 && subParamIdx == 0) {
       int next = (int)copyTargetOut + diff;
       next = ((next % 5) + 5) % 5;
       while (next == activeOutCh) next = (next + (diff > 0 ? 1 : 4)) % 5;
       copyTargetOut = (uint8_t)next;
       copyConfirmArmed = false;
-      drawCopyScreen();
+      drawCopyScreen(false);
     }
   }
 
@@ -964,6 +1020,7 @@ void handleUIControls() {
         drawMainMenu9Tile();
       } else if (uiScreen == 1) {
         if (selectedMenu == 0) { uiScreen = 0; tft.fillScreen(ST77XX_BLACK); }
+        else if (selectedMenu == 1) { uiScreen = 8; subParamIdx = 0; drawMatrixScreen(); }
         else if (selectedMenu == 2) { uiScreen = 5; subParamIdx = 0; drawInputScreen(); }
         else if (selectedMenu == 3) { uiScreen = 0; tft.fillScreen(ST77XX_BLACK); }
         else if (selectedMenu == 4) { uiScreen = 3; subParamIdx = 0; drawXoverScreen(); }
@@ -979,16 +1036,19 @@ void handleUIControls() {
         else if (selectedMenu == 8) { uiScreen = 6; subParamIdx = 0; drawSystemScreen(); }
       } else if (uiScreen == 2) {
         subParamIdx = (subParamIdx + 1) % 9;
-        drawGEQScreen();
+        drawGEQScreen(false);
       } else if (uiScreen == 3) {
         subParamIdx = (subParamIdx + 1) % 2;
-        drawXoverScreen();
+        drawXoverScreen(false);
       } else if (uiScreen == 5) {
         subParamIdx = (subParamIdx + 1) % 19;
-        drawInputScreen();
+        drawInputScreen(false);
       } else if (uiScreen == 6) {
         subParamIdx = (subParamIdx + 1) % 4;
-        drawSystemScreen();
+        drawSystemScreen(false);
+      } else if (uiScreen == 8) {
+        subParamIdx = (subParamIdx + 1) % 4;
+        drawMatrixScreen(false);
       } else if (uiScreen == 7) {
         if (subParamIdx == 0) {
           subParamIdx = 1;
