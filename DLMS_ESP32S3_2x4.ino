@@ -166,6 +166,7 @@ unsigned long btnDownTime = 0;
 bool btnHeld = false;
 
 bool needSaveNVS = false;
+bool webTaskRunning = false;
 unsigned long lastEditTime = 0;
 
 const float GEQ_FREQS[9] = {32, 64, 125, 250, 500, 1000, 2000, 4000, 8000};
@@ -1028,6 +1029,13 @@ void setupWebServer() {
   Serial.println("HTTP server listening on port 80");
 }
 
+void webServerTask(void *pvParameters) {
+  while (true) {
+    server.handleClient();
+    vTaskDelay(pdMS_TO_TICKS(1));
+  }
+}
+
 // ==========================================
 // 11. SETUP & LOOP UTAMA (CORE 0)
 // ==========================================
@@ -1105,13 +1113,28 @@ void setup() {
 
   setupWebServer();
 
+  BaseType_t webTaskCreated = xTaskCreatePinnedToCore(
+    webServerTask,
+    "WebServer",
+    8192,
+    NULL,
+    tskIDLE_PRIORITY + 2,
+    NULL,
+    0
+  );
+  if (webTaskCreated != pdPASS) {
+    Serial.println("HTTP server task creation failed");
+  } else {
+    webTaskRunning = true;
+  }
+
   if (masterI2SReady && slaveI2SReady) {
     xTaskCreatePinnedToCore(
       audioDSPTask,
       "AudioDSP",
       16384,
       NULL,
-      tskIDLE_PRIORITY + 2,
+      tskIDLE_PRIORITY + 1,
       NULL,
       1
     );
@@ -1121,7 +1144,7 @@ void setup() {
 }
 
 void loop() {
-  server.handleClient();
+  if (!webTaskRunning) server.handleClient();
   handleUIControls();
 
   static unsigned long lastUIUpdate = 0;
