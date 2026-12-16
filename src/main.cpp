@@ -179,6 +179,7 @@ volatile float grOut[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
 // Navigasi UI
 volatile int encoderPos = 0;
+volatile uint8_t encoderState = 0;
 uint8_t uiScreen = 0;      // 0: VU Meter, 1: Main Menu, 2: GEQ, 3: X-Over, 4: Limiter
 uint8_t selectedMenu = 0;
 uint8_t activeOutCh = 0;   // 0..3 (OUT 1..OUT 4)
@@ -507,11 +508,22 @@ void audioDSPTask(void *pvParameters) {
 // 8. INTERRUPT ROTARY ENCODER
 // ==========================================
 void IRAM_ATTR isrEncoder() {
-  static uint8_t lastState = 0;
+  static int8_t transitionCount = 0;
   uint8_t state = (digitalRead(ENC_CLK) << 1) | digitalRead(ENC_DT);
-  if (lastState == 0b00 && state == 0b01) encoderPos++;
-  if (lastState == 0b00 && state == 0b10) encoderPos--;
-  lastState = state;
+  uint8_t transition = (encoderState << 2) | state;
+  switch (transition) {
+    case 0x1: case 0x7: case 0xE: case 0x8: transitionCount--; break;
+    case 0x2: case 0xB: case 0xD: case 0x4: transitionCount++; break;
+    default: break;
+  }
+  if (transitionCount >= 4) {
+    encoderPos++;
+    transitionCount = 0;
+  } else if (transitionCount <= -4) {
+    encoderPos--;
+    transitionCount = 0;
+  }
+  encoderState = state;
 }
 
 // ==========================================
@@ -751,7 +763,7 @@ void drawInputScreen() {
   tft.setTextColor(ST77XX_CYAN);
   tft.setTextSize(2);
   tft.setCursor(8, 6);
-  tft.printf("INPUT %c  PARAM %u/18", activeInCh ? 'R' : 'L', subParamIdx + 1);
+  tft.printf("INPUT %c  PARAM %u/19", activeInCh ? 'R' : 'L', subParamIdx + 1);
   tft.setTextColor(ST77XX_WHITE);
   tft.setTextSize(2);
   tft.setCursor(12, 55);
@@ -766,7 +778,8 @@ void drawInputScreen() {
       if (subParamIdx < 15) tft.printf("PEQ %u gain: %+.1f dB", subParamIdx - 5, in.peqGain[subParamIdx - 6]);
       else if (subParamIdx == 15) tft.printf("Mute: %s", in.mute ? "ON" : "OFF");
       else if (subParamIdx == 16) tft.printf("Phase invert: %s", in.phaseInvert ? "ON" : "OFF");
-      else tft.printf("Input mode: %s", currentPreset.inputMode == 0 ? "STEREO" : (currentPreset.inputMode == 1 ? "B=A" : "A+B MONO"));
+      else if (subParamIdx == 17) tft.printf("Input mode: %s", currentPreset.inputMode == 0 ? "STEREO" : (currentPreset.inputMode == 1 ? "B=A" : "A+B MONO"));
+      else tft.printf("Input channel: %c", activeInCh ? 'B' : 'A');
       break;
   }
   tft.setTextSize(1);
@@ -774,7 +787,7 @@ void drawInputScreen() {
   tft.setCursor(12, 105);
   tft.print("Turn: adjust   Click: next parameter");
   tft.setCursor(12, 125);
-  tft.print("Hold: switch input L/R");
+  tft.print("Hold: back to main menu");
   tft.setCursor(12, 160);
   tft.printf("PEQ frequency %.1f Hz, Q %.2f", in.peqFreq[subParamIdx >= 6 && subParamIdx < 15 ? subParamIdx - 6 : 0],
              in.peqQ[subParamIdx >= 6 && subParamIdx < 15 ? subParamIdx - 6 : 0]);
@@ -835,9 +848,9 @@ void handleUIControls() {
     lastEditTime = millis();
 
     if (uiScreen == 0) {
-      activeOutCh = (activeOutCh + diff + 4) % 4;
+      activeOutCh = ((activeOutCh + diff) % 4 + 4) % 4;
     } else if (uiScreen == 1) {
-      selectedMenu = (selectedMenu + diff + 9) % 9;
+      selectedMenu = ((selectedMenu + diff) % 9 + 9) % 9;
       drawMainMenu9Tile();
     } else if (uiScreen == 2) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
@@ -880,7 +893,8 @@ void handleUIControls() {
           if (subParamIdx < 15) in.peqGain[subParamIdx - 6] = constrain(in.peqGain[subParamIdx - 6] + diff * 0.5f, -15.0f, 15.0f);
           else if (subParamIdx == 15) in.mute = !in.mute;
           else if (subParamIdx == 16) in.phaseInvert = !in.phaseInvert;
-          else currentPreset.inputMode = (currentPreset.inputMode + (diff > 0 ? 1 : 2)) % 3;
+          else if (subParamIdx == 17) currentPreset.inputMode = (currentPreset.inputMode + (diff > 0 ? 1 : 2)) % 3;
+          else activeInCh = ((activeInCh + diff) % 2 + 2) % 2;
           break;
       }
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
@@ -912,13 +926,8 @@ void handleUIControls() {
     btnHeld = false;
   } else if (isPressed && !btnHeld && (millis() - btnDownTime >= 750)) {
     btnHeld = true;
-    if (uiScreen == 5) {
-      activeInCh = (activeInCh + 1) % 2;
-      drawInputScreen();
-    } else {
-      uiScreen = 1;
-      drawMainMenu9Tile();
-    }
+    uiScreen = 1;
+    drawMainMenu9Tile();
   } else if (!isPressed && btnDownTime > 0) {
     unsigned long pressDur = millis() - btnDownTime;
     btnDownTime = 0;
@@ -948,7 +957,7 @@ void handleUIControls() {
         subParamIdx = (subParamIdx + 1) % 2;
         drawXoverScreen();
       } else if (uiScreen == 5) {
-        subParamIdx = (subParamIdx + 1) % 18;
+        subParamIdx = (subParamIdx + 1) % 19;
         drawInputScreen();
       } else if (uiScreen == 6) {
         subParamIdx = (subParamIdx + 1) % 4;
@@ -1559,7 +1568,9 @@ void setup() {
   pinMode(ENC_CLK, INPUT_PULLUP);
   pinMode(ENC_DT, INPUT_PULLUP);
   pinMode(ENC_SW, INPUT_PULLUP);
+  encoderState = (digitalRead(ENC_CLK) << 1) | digitalRead(ENC_DT);
   attachInterrupt(digitalPinToInterrupt(ENC_CLK), isrEncoder, CHANGE);
+  attachInterrupt(digitalPinToInterrupt(ENC_DT), isrEncoder, CHANGE);
 
   SPI.begin(TFT_SCLK, -1, TFT_MOSI, TFT_CS);
   tft.init(240, 320);
