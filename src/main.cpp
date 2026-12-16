@@ -583,29 +583,31 @@ void drawVUScreen() {
   }
 }
 
-void drawMainMenu9Tile() {
-  tft.fillScreen(ST77XX_BLACK);
+void drawMenuTile(uint8_t i) {
   const char* tiles[9] = {
     "BACK VU", "MATRIX", "INPUT A/B",
     "OUT 1-4", "X-OVER", "GEQ 9-BND",
     "LIMITER", "COPY CH", "SYSTEM"
   };
 
-  for (int i = 0; i < 9; i++) {
-    int col = i % 3;
-    int row = i / 3;
-    int x = 10 + col * 102;
-    int y = 12 + row * 74;
-    uint16_t bg = (i == selectedMenu) ? ST77XX_BLUE : 0x18E3;
-    uint16_t border = (i == selectedMenu) ? ST77XX_CYAN : ST77XX_WHITE;
+  int col = i % 3;
+  int row = i / 3;
+  int x = 10 + col * 102;
+  int y = 12 + row * 74;
+  uint16_t bg = (i == selectedMenu) ? ST77XX_BLUE : 0x18E3;
+  uint16_t border = (i == selectedMenu) ? ST77XX_CYAN : ST77XX_WHITE;
 
-    tft.fillRoundRect(x, y, 96, 66, 6, bg);
-    tft.drawRoundRect(x, y, 96, 66, 6, border);
-    tft.setTextColor(ST77XX_WHITE);
-    tft.setTextSize(1);
-    tft.setCursor(x + 12, y + 28);
-    tft.print(tiles[i]);
-  }
+  tft.fillRoundRect(x, y, 96, 66, 6, bg);
+  tft.drawRoundRect(x, y, 96, 66, 6, border);
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setTextSize(1);
+  tft.setCursor(x + 12, y + 28);
+  tft.print(tiles[i]);
+}
+
+void drawMainMenu9Tile() {
+  tft.fillScreen(ST77XX_BLACK);
+  for (uint8_t i = 0; i < 9; i++) drawMenuTile(i);
 }
 
 void drawGEQScreen() {
@@ -850,8 +852,12 @@ void handleUIControls() {
     if (uiScreen == 0) {
       activeOutCh = ((activeOutCh + diff) % 4 + 4) % 4;
     } else if (uiScreen == 1) {
+      uint8_t previousMenu = selectedMenu;
       selectedMenu = ((selectedMenu + diff) % 9 + 9) % 9;
-      drawMainMenu9Tile();
+      if (selectedMenu != previousMenu) {
+        drawMenuTile(previousMenu);
+        drawMenuTile(selectedMenu);
+      }
     } else if (uiScreen == 2) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
       float &g = currentPreset.out[activeOutCh].peqGain[subParamIdx];
