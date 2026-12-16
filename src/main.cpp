@@ -531,20 +531,40 @@ void IRAM_ATTR isrEncoder() {
 // ==========================================
 void drawBootSplash() {
   tft.fillScreen(ST77XX_BLACK);
-  tft.setTextColor(ST77XX_WHITE);
-  tft.setTextSize(3);
-  int16_t titleX, titleY;
-  uint16_t titleWidth, titleHeight;
-  tft.getTextBounds("DLMS-V4", 0, 0, &titleX, &titleY, &titleWidth, &titleHeight);
-  tft.setCursor((320 - titleWidth) / 2 - titleX, 84 - titleY);
-  tft.print("DLMS-V4");
+  for (int angle = 20; angle < 160; angle += 2) {
+    float a0 = angle * DEG_TO_RAD;
+    float a1 = (angle + 2) * DEG_TO_RAD;
+    int x0 = 160 + (int)(142.0f * cosf(a0));
+    int y0 = 82 + (int)(52.0f * sinf(a0));
+    int x1 = 160 + (int)(142.0f * cosf(a1));
+    int y1 = 82 + (int)(52.0f * sinf(a1));
+    tft.drawLine(x0, y0, x1, y1, ST77XX_YELLOW);
+  }
+  for (int angle = 200; angle < 340; angle += 2) {
+    float a0 = angle * DEG_TO_RAD;
+    float a1 = (angle + 2) * DEG_TO_RAD;
+    int x0 = 160 + (int)(142.0f * cosf(a0));
+    int y0 = 82 + (int)(52.0f * sinf(a0));
+    int x1 = 160 + (int)(142.0f * cosf(a1));
+    int y1 = 82 + (int)(52.0f * sinf(a1));
+    tft.drawLine(x0, y0, x1, y1, ST77XX_YELLOW);
+  }
 
-  tft.setTextSize(2);
-  int16_t subtitleX, subtitleY;
-  uint16_t subtitleWidth, subtitleHeight;
-  tft.getTextBounds("audioCustom", 0, 0, &subtitleX, &subtitleY, &subtitleWidth, &subtitleHeight);
-  tft.setCursor((320 - subtitleWidth) / 2 - subtitleX, 126 - subtitleY);
-  tft.print("audioCustom");
+  tft.setTextSize(5);
+  tft.setTextColor(ST77XX_WHITE, ST77XX_BLACK);
+  tft.setCursor(115, 50);
+  tft.print("EDY");
+  tft.fillRect(145, 83, 4, 10, ST77XX_YELLOW);
+  tft.fillRect(152, 77, 4, 16, ST77XX_YELLOW);
+  tft.fillRect(159, 70, 4, 23, ST77XX_YELLOW);
+  tft.fillRect(166, 64, 4, 29, ST77XX_YELLOW);
+
+  tft.setTextSize(3);
+  tft.setTextColor(ST77XX_WHITE, ST77XX_BLACK);
+  tft.setCursor(79, 145);
+  tft.print("DLMS-");
+  tft.setTextColor(ST77XX_YELLOW, ST77XX_BLACK);
+  tft.print("V1.0");
   delay(2400);
 }
 
