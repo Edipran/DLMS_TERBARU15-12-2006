@@ -531,19 +531,13 @@ void IRAM_ATTR isrEncoder() {
 // ==========================================
 void drawBootSplash() {
   tft.fillScreen(ST77XX_BLACK);
-  tft.drawRoundRect(10, 10, 300, 220, 10, ST77XX_CYAN);
   tft.setTextColor(ST77XX_CYAN);
-  tft.setTextSize(3);
-  tft.setCursor(45, 75);
-  tft.println("HUDA AUDIO");
-  tft.setTextColor(ST77XX_WHITE);
-  tft.setTextSize(2);
-  tft.setCursor(42, 115);
-  tft.println("DLMS DSP 2-IN 4-OUT");
-  tft.setTextColor(ST77XX_GREEN);
-  tft.setTextSize(1);
-  tft.setCursor(75, 155);
-  tft.println("48kHz / 32-Bit Floating Point");
+  tft.setTextSize(8);
+  int16_t textX, textY;
+  uint16_t textWidth, textHeight;
+  tft.getTextBounds("EDY", 0, 0, &textX, &textY, &textWidth, &textHeight);
+  tft.setCursor((320 - textWidth) / 2 - textX, (240 - textHeight) / 2 - textY);
+  tft.print("EDY");
   delay(2400);
 }
 
