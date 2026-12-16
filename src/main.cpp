@@ -913,7 +913,14 @@ inline float clampFloat(float value, float low, float high) {
 }
 
 void setupWebServer() {
-  WiFi.softAP("HUDA-DSP-2X4"); // IP: 192.168.4.1
+  WiFi.mode(WIFI_AP);
+  WiFi.setSleep(false);
+  if (!WiFi.softAP("HUDA-DSP-2X4")) {
+    Serial.println("WiFi AP startup failed");
+  } else {
+    Serial.print("WiFi AP ready at http://");
+    Serial.println(WiFi.softAPIP());
+  }
   server.on("/", []() { server.send_P(200, "text/html", INDEX_HTML); });
 
   server.on("/api/state", []() {
@@ -1018,6 +1025,7 @@ void setupWebServer() {
   });
 
   server.begin();
+  Serial.println("HTTP server listening on port 80");
 }
 
 // ==========================================
@@ -1095,19 +1103,20 @@ void setup() {
     Serial.println("I2S slave TX initialization failed");
   }
 
+  setupWebServer();
+
   if (masterI2SReady && slaveI2SReady) {
     xTaskCreatePinnedToCore(
       audioDSPTask,
       "AudioDSP",
       16384,
       NULL,
-      configMAX_PRIORITIES - 1,
+      tskIDLE_PRIORITY + 2,
       NULL,
       1
     );
   }
 
-  setupWebServer();
   tft.fillScreen(ST77XX_BLACK);
 }
 
