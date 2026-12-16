@@ -531,13 +531,20 @@ void IRAM_ATTR isrEncoder() {
 // ==========================================
 void drawBootSplash() {
   tft.fillScreen(ST77XX_BLACK);
-  tft.setTextColor(ST77XX_CYAN);
-  tft.setTextSize(8);
-  int16_t textX, textY;
-  uint16_t textWidth, textHeight;
-  tft.getTextBounds("EDY", 0, 0, &textX, &textY, &textWidth, &textHeight);
-  tft.setCursor((320 - textWidth) / 2 - textX, (240 - textHeight) / 2 - textY);
-  tft.print("EDY");
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setTextSize(3);
+  int16_t titleX, titleY;
+  uint16_t titleWidth, titleHeight;
+  tft.getTextBounds("DLMS-V4", 0, 0, &titleX, &titleY, &titleWidth, &titleHeight);
+  tft.setCursor((320 - titleWidth) / 2 - titleX, 84 - titleY);
+  tft.print("DLMS-V4");
+
+  tft.setTextSize(2);
+  int16_t subtitleX, subtitleY;
+  uint16_t subtitleWidth, subtitleHeight;
+  tft.getTextBounds("audioCustom", 0, 0, &subtitleX, &subtitleY, &subtitleWidth, &subtitleHeight);
+  tft.setCursor((320 - subtitleWidth) / 2 - subtitleX, 126 - subtitleY);
+  tft.print("audioCustom");
   delay(2400);
 }
 
