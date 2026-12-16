@@ -823,6 +823,7 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     <button class="btn" onclick="setPreset(1)">P2: 3WAY MONO</button>
     <button class="btn" onclick="setPreset(2)">P3: 4WAY MONO</button>
     <button class="btn" onclick="setPreset(3)">P4: FLAT USER</button>
+    <button class="btn" onclick="saveNVS()">Simpan preset aktif</button>
   </div>
 </div>
 
@@ -887,7 +888,12 @@ function sendInput(ch){
 }
 
 function setPreset(p){ fetch('/api/preset?idx='+p).then(()=>{ loadChannelUI(); alert('Preset dimuat!'); }); }
-function saveNVS(){ fetch('/api/save').then(()=>alert('Tersimpan ke Memori NVS (CRC32 OK)!')); }
+function saveNVS(){
+  fetch('/api/save')
+    .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); })
+    .then(()=>alert('Preset aktif berhasil disimpan ke ESP32.'))
+    .catch(e=>alert('Gagal menyimpan preset: '+e.message));
+}
 
 window.onload = loadChannelUI;
 
