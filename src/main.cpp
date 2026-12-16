@@ -38,7 +38,7 @@
 // ==========================================
 #define SAMPLE_RATE     48000
 #define BLOCK_SIZE      64      // ~1.33 ms latency per blok
-#define MAX_DELAY_MS    25.0f   // Maks 25 ms (857 cm)
+#define MAX_DELAY_MS    300.0f
 #define MAX_DELAY_SAMP  ((int)(SAMPLE_RATE * MAX_DELAY_MS / 1000.0f) + 1)
 
 // ==========================================
@@ -53,6 +53,10 @@ struct Biquad {
     z1 = in * b1 + z2 - a1 * out;
     z2 = in * b2 - a2 * out;
     return out;
+  }
+
+  void setIdentity() {
+    b0 = 1.0f; b1 = b2 = a1 = a2 = z1 = z2 = 0.0f;
   }
 
   void setPeaking(float freq, float q, float gainDB) {
@@ -94,32 +98,45 @@ struct Biquad {
 };
 
 struct InputParams {
-  float gainDB = 0.0f;         // -24 .. +12 dB
-  float gateThreshDB = -80.0f; // -80 .. -20 dB
+  float gainDB = 0.0f;
+  float gateThreshDB = -50.0f;
+  float limiterThreshDB = 0.0f;
+  float limiterRatio = 10.0f;
+  float limiterAttackMs = 5.0f;
+  float limiterReleaseMs = 100.0f;
   bool phaseInvert = false;
   bool mute = false;
-  float geqGain[9] = {0};      // 9-Band GEQ (-15..+15 dB)
+  float peqFreq[9] = {32, 64, 125, 250, 500, 1000, 2000, 4000, 8000};
+  float peqQ[9] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+  float peqGain[9] = {0};
 };
 
 struct OutputParams {
-  uint8_t routeSrc = 0;        // 0: IN A, 1: IN B, 2: MONO (A+B)
+  uint8_t routeSrc = 0;
   float gainDB = 0.0f;
-  float delayMs = 0.0f;        // 0.00 .. 25.00 ms
-  float hpfFreq = 20.0f;       // 20 Hz .. 20 kHz
+  float delayMs = 0.0f;
+  float hpfFreq = 20.0f;
   float lpfFreq = 20000.0f;
-  uint8_t xoverOrder = 4;      // 4 = LR24 (24dB/oct)
-  float geqGain[9] = {0};
-  float peqFreq[5] = {100, 300, 1000, 3000, 8000};
-  float peqQ[5]    = {1.4, 1.4, 1.4, 1.4, 1.4};
-  float peqGain[5] = {0};
-  float limThreshDB = 0.0f;    // -24 .. 0 dB
+  uint8_t xoverType = 0; // 0: Linkwitz-Riley, 1: Butterworth, 2: Bessel
+  uint8_t xoverSlope = 24;
+  float peqFreq[9] = {32, 64, 125, 250, 500, 1000, 2000, 4000, 8000};
+  float peqQ[9] = {1, 1, 1, 1, 1, 1, 1, 1, 1};
+  float peqGain[9] = {0};
+  float limThreshDB = 0.0f;
+  float limiterRatio = 10.0f;
+  float limiterAttackMs = 1.0f;
+  float limiterReleaseMs = 100.0f;
   bool phaseInvert = false;
   bool mute = false;
 };
 
 struct SystemPreset {
   char name[16];
-  bool linkAB = false;
+  uint8_t inputMode = 0; // 0: stereo, 1: B=A, 2: mono A+B
+  float masterGainDB = 0.0f;
+  bool linkInputAB = false;
+  bool linkOut12 = false;
+  bool linkOut34 = false;
   InputParams in[2];
   OutputParams out[4];
   uint32_t crc32;
@@ -140,15 +157,19 @@ SystemPreset currentPreset;
 uint8_t activePresetIdx = 0; // 0..3 (P1..P4)
 
 // DSP State Arrays
-Biquad inGEQ[2][9];
-Biquad outHPF[4][2]; // 2 stage biquad = 24dB/oct (LR24)
-Biquad outLPF[4][2];
-Biquad outGEQ[4][9];
-Biquad outPEQ[4][5];
+Biquad inPEQ[2][9];
+Biquad outHPF[4][4];
+Biquad outLPF[4][4];
+Biquad outPEQ[4][9];
 
 float delayBuffer[4][MAX_DELAY_SAMP];
 int delayWriteIdx[4] = {0};
 float limEnv[4] = {0.0f};
+float limiterGain[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+float inputLimEnv[2] = {0.0f, 0.0f};
+float inputLimiterGain[2] = {1.0f, 1.0f};
+float inputGateGain[2] = {0.0f, 0.0f};
+float outputGateGain[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 float rampGain = 0.0f; // Anti-pop smooth ramp (2.0 detik ON)
 
 // Metering (untuk LCD & Web UI)
@@ -161,6 +182,7 @@ volatile int encoderPos = 0;
 uint8_t uiScreen = 0;      // 0: VU Meter, 1: Main Menu, 2: GEQ, 3: X-Over, 4: Limiter
 uint8_t selectedMenu = 0;
 uint8_t activeOutCh = 0;   // 0..3 (OUT 1..OUT 4)
+uint8_t activeInCh = 0;
 uint8_t subParamIdx = 0;
 unsigned long btnDownTime = 0;
 bool btnHeld = false;
@@ -169,7 +191,7 @@ bool needSaveNVS = false;
 bool webTaskRunning = false;
 unsigned long lastEditTime = 0;
 
-const float GEQ_FREQS[9] = {32, 64, 125, 250, 500, 1000, 2000, 4000, 8000};
+const float PEQ_DEFAULT_FREQS[9] = {32, 64, 125, 250, 500, 1000, 2000, 4000, 8000};
 const uint16_t CH_COLORS[4] = {ST77XX_CYAN, ST77XX_GREEN, ST77XX_YELLOW, ST77XX_MAGENTA};
 
 // ==========================================
@@ -194,21 +216,44 @@ void updateAllDSPFilters() {
   if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
   for (int ch = 0; ch < 2; ch++) {
     for (int b = 0; b < 9; b++) {
-      inGEQ[ch][b].setPeaking(GEQ_FREQS[b], 1.41f, currentPreset.in[ch].geqGain[b]);
+      inPEQ[ch][b].setPeaking(currentPreset.in[ch].peqFreq[b], currentPreset.in[ch].peqQ[b], currentPreset.in[ch].peqGain[b]);
     }
   }
 
   for (int ch = 0; ch < 4; ch++) {
-    outHPF[ch][0].setHPF(currentPreset.out[ch].hpfFreq, 0.7071f);
-    outHPF[ch][1].setHPF(currentPreset.out[ch].hpfFreq, 0.7071f);
-    outLPF[ch][0].setLPF(currentPreset.out[ch].lpfFreq, 0.7071f);
-    outLPF[ch][1].setLPF(currentPreset.out[ch].lpfFreq, 0.7071f);
-
-    for (int b = 0; b < 9; b++) {
-      outGEQ[ch][b].setPeaking(GEQ_FREQS[b], 1.41f, currentPreset.out[ch].geqGain[b]);
+    OutputParams &out = currentPreset.out[ch];
+    int sections = out.xoverSlope >= 48 ? 4 : (out.xoverSlope >= 24 ? 2 : 1);
+    static const float butterworthQ[4] = {0.7071068f, 0.5411961f, 1.3065630f, 0.5097956f};
+    static const float butterworthQ8[4] = {0.5097956f, 0.6013449f, 0.8999762f, 2.5629154f};
+    static const float besselQ[4] = {0.5773503f, 0.5219346f, 0.8055383f, 1.2256694f};
+    float q[4] = {0.7071068f, 0.7071068f, 0.7071068f, 0.7071068f};
+    if (out.xoverType == 0) {
+      if (sections == 1) q[0] = 0.5f;
+      if (sections == 2) q[0] = q[1] = 0.7071068f;
+      if (sections == 4) {
+        q[0] = q[2] = 0.5411961f;
+        q[1] = q[3] = 1.3065630f;
+      }
+    } else if (out.xoverType == 1) {
+      if (sections == 2) { q[0] = butterworthQ[1]; q[1] = butterworthQ[2]; }
+      if (sections == 4) memcpy(q, butterworthQ8, sizeof(q));
+    } else {
+      if (sections == 1) q[0] = besselQ[0];
+      if (sections == 2) { q[0] = besselQ[1]; q[1] = besselQ[2]; }
+      if (sections == 4) { q[0] = 0.5060f; q[1] = 0.5596f; q[2] = 0.7109f; q[3] = besselQ[3]; }
     }
-    for (int p = 0; p < 5; p++) {
-      outPEQ[ch][p].setPeaking(currentPreset.out[ch].peqFreq[p], currentPreset.out[ch].peqQ[p], currentPreset.out[ch].peqGain[p]);
+
+    for (int stage = 0; stage < 4; stage++) {
+      if (stage < sections) {
+        outHPF[ch][stage].setHPF(out.hpfFreq, q[stage]);
+        outLPF[ch][stage].setLPF(out.lpfFreq, q[stage]);
+      } else {
+        outHPF[ch][stage].setIdentity();
+        outLPF[ch][stage].setIdentity();
+      }
+    }
+    for (int p = 0; p < 9; p++) {
+      outPEQ[ch][p].setPeaking(out.peqFreq[p], out.peqQ[p], out.peqGain[p]);
     }
   }
   if (presetMutex != NULL) xSemaphoreGive(presetMutex);
@@ -219,14 +264,32 @@ void updateAllDSPFilters() {
 // ==========================================
 void loadFactoryPreset(uint8_t idx) {
   memset(&currentPreset, 0, sizeof(SystemPreset));
+  currentPreset.inputMode = 0;
+  currentPreset.masterGainDB = 0.0f;
   for (int i = 0; i < 2; i++) {
-    currentPreset.in[i].gateThreshDB = -80.0f;
+    currentPreset.in[i].gateThreshDB = -50.0f;
+    currentPreset.in[i].limiterThreshDB = 0.0f;
+    currentPreset.in[i].limiterRatio = 10.0f;
+    currentPreset.in[i].limiterAttackMs = 5.0f;
+    currentPreset.in[i].limiterReleaseMs = 100.0f;
+    for (int b = 0; b < 9; b++) {
+      currentPreset.in[i].peqFreq[b] = PEQ_DEFAULT_FREQS[b];
+      currentPreset.in[i].peqQ[b] = 1.0f;
+    }
   }
   for (int o = 0; o < 4; o++) {
     currentPreset.out[o].hpfFreq = 20.0f;
     currentPreset.out[o].lpfFreq = 20000.0f;
     currentPreset.out[o].limThreshDB = 0.0f;
-    for (int p = 0; p < 5; p++) currentPreset.out[o].peqQ[p] = 1.4f;
+    currentPreset.out[o].xoverType = 0;
+    currentPreset.out[o].xoverSlope = 24;
+    currentPreset.out[o].limiterRatio = 10.0f;
+    currentPreset.out[o].limiterAttackMs = 1.0f;
+    currentPreset.out[o].limiterReleaseMs = 100.0f;
+    for (int p = 0; p < 9; p++) {
+      currentPreset.out[o].peqFreq[p] = PEQ_DEFAULT_FREQS[p];
+      currentPreset.out[o].peqQ[p] = 1.0f;
+    }
   }
 
   if (idx == 0) {
@@ -295,6 +358,33 @@ void loadPresetFromNVS(uint8_t idx) {
 // ==========================================
 // 7. TASK AUDIO REAL-TIME (CORE 1)
 // ==========================================
+float smoothToward(float current, float target, float timeMs) {
+  float tauSamples = fmaxf(1.0f, timeMs * SAMPLE_RATE / 1000.0f);
+  float alpha = 1.0f - expf(-1.0f / tauSamples);
+  return current + alpha * (target - current);
+}
+
+float processGate(float sample, float thresholdDB, float &gateGain) {
+  bool open = linearToDb(fabsf(sample)) >= thresholdDB;
+  gateGain = smoothToward(gateGain, open ? 1.0f : 0.0f, open ? 2.0f : 250.0f);
+  return sample * gateGain;
+}
+
+float processLimiter(float sample, float thresholdDB, float ratio, float attackMs, float releaseMs, float &envelope, float &gain) {
+  float magnitude = fabsf(sample);
+  float envTime = magnitude > envelope ? attackMs : releaseMs;
+  envelope = smoothToward(envelope, magnitude, envTime);
+  float levelDB = linearToDb(envelope);
+  float targetGain = 1.0f;
+  if (levelDB > thresholdDB) {
+    float outputDB = thresholdDB + (levelDB - thresholdDB) / fmaxf(1.0f, ratio);
+    targetGain = dbToLinear(outputDB - levelDB);
+  }
+  float gainTime = targetGain < gain ? attackMs : releaseMs;
+  gain = smoothToward(gain, targetGain, gainTime);
+  return sample * gain;
+}
+
 void audioDSPTask(void *pvParameters) {
   int32_t rxBuf[BLOCK_SIZE * 2];
   int32_t txBuf1[BLOCK_SIZE * 2];
@@ -325,6 +415,14 @@ void audioDSPTask(void *pvParameters) {
       inSample[0] = (float)(rxBuf[i * 2] >> 8) / 8388608.0f;
       inSample[1] = (float)(rxBuf[i * 2 + 1] >> 8) / 8388608.0f;
 
+      if (currentPreset.inputMode == 1) {
+        inSample[1] = inSample[0];
+      } else if (currentPreset.inputMode == 2) {
+        float mono = (inSample[0] + inSample[1]) * 0.5f;
+        inSample[0] = mono;
+        inSample[1] = mono;
+      }
+
       for (int ch = 0; ch < 2; ch++) {
         InputParams &inP = currentPreset.in[ch];
         if (inP.mute) {
@@ -332,8 +430,11 @@ void audioDSPTask(void *pvParameters) {
         } else {
           inSample[ch] *= dbToLinear(inP.gainDB);
           if (inP.phaseInvert) inSample[ch] = -inSample[ch];
-          if (linearToDb(fabsf(inSample[ch])) < inP.gateThreshDB) inSample[ch] = 0.0f;
-          for (int b = 0; b < 9; b++) inSample[ch] = inGEQ[ch][b].process(inSample[ch]);
+          inSample[ch] = processGate(inSample[ch], inP.gateThreshDB, inputGateGain[ch]);
+          for (int b = 0; b < 9; b++) inSample[ch] = inPEQ[ch][b].process(inSample[ch]);
+          inSample[ch] = processLimiter(inSample[ch], inP.limiterThreshDB, inP.limiterRatio,
+                                         inP.limiterAttackMs, inP.limiterReleaseMs,
+                                         inputLimEnv[ch], inputLimiterGain[ch]);
         }
         if (fabsf(inSample[ch]) > peakIn[ch]) peakIn[ch] = fabsf(inSample[ch]);
       }
@@ -357,29 +458,23 @@ void audioDSPTask(void *pvParameters) {
           sig = delayBuffer[ch][readIdx];
           delayWriteIdx[ch] = (delayWriteIdx[ch] + 1) % MAX_DELAY_SAMP;
 
-          sig = outHPF[ch][0].process(sig);
-          sig = outHPF[ch][1].process(sig);
-          sig = outLPF[ch][0].process(sig);
-          sig = outLPF[ch][1].process(sig);
-
-          for (int b = 0; b < 9; b++) sig = outGEQ[ch][b].process(sig);
-          for (int p = 0; p < 5; p++) sig = outPEQ[ch][p].process(sig);
+          for (int stage = 0; stage < 4; stage++) {
+            sig = outHPF[ch][stage].process(sig);
+            sig = outLPF[ch][stage].process(sig);
+          }
+          for (int p = 0; p < 9; p++) sig = outPEQ[ch][p].process(sig);
 
           sig *= dbToLinear(outP.gainDB);
+          sig = processGate(sig, -50.0f, outputGateGain[ch]);
+          sig *= dbToLinear(currentPreset.masterGainDB);
           if (outP.phaseInvert) sig = -sig;
 
-          float absSig = fabsf(sig);
-          if (absSig > limEnv[ch]) limEnv[ch] = 0.9f * limEnv[ch] + 0.1f * absSig;
-          else limEnv[ch] = 0.9995f * limEnv[ch];
-
-          float threshLin = dbToLinear(outP.limThreshDB);
-          if (limEnv[ch] > threshLin && limEnv[ch] > 0.0001f) {
-            float gr = threshLin / limEnv[ch];
-            sig *= gr;
-            grOut[ch] = linearToDb(gr);
-          } else {
-            grOut[ch] = 0.0f;
-          }
+          float beforeLimiter = sig;
+          sig = processLimiter(sig, outP.limThreshDB, outP.limiterRatio,
+                               outP.limiterAttackMs, outP.limiterReleaseMs,
+                               limEnv[ch], limiterGain[ch]);
+          grOut[ch] = limiterGain[ch] < 0.9999f ? linearToDb(limiterGain[ch]) : 0.0f;
+          (void)beforeLimiter;
         }
 
         sig *= rampGain;
@@ -521,7 +616,7 @@ void drawGEQScreen() {
 
   for (int b = 0; b < 9; b++) {
     int x = 14 + (b * 33);
-    float gain = currentPreset.out[activeOutCh].geqGain[b];
+    float gain = currentPreset.out[activeOutCh].peqGain[b];
     int barH = map((int)(gain * 10), -150, 150, -75, 75);
 
     tft.drawRect(x, 45, 22, 160, (b == subParamIdx) ? ST77XX_WHITE : 0x2945);
@@ -647,6 +742,64 @@ void drawLimiterScreen() {
   tft.printf("%.1f dB", grOut[activeOutCh]);
 }
 
+void drawInputScreen() {
+  InputParams &in = currentPreset.in[activeInCh];
+  tft.fillScreen(ST77XX_BLACK);
+  tft.fillRect(0, 0, 320, 28, 0x18E3);
+  tft.setTextColor(ST77XX_CYAN);
+  tft.setTextSize(2);
+  tft.setCursor(8, 6);
+  tft.printf("INPUT %c  PARAM %u/18", activeInCh ? 'R' : 'L', subParamIdx + 1);
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setTextSize(2);
+  tft.setCursor(12, 55);
+  switch (subParamIdx) {
+    case 0: tft.printf("Gain: %+.1f dB", in.gainDB); break;
+    case 1: tft.printf("Noise gate: %.1f dB", in.gateThreshDB); break;
+    case 2: tft.printf("Limiter: %.1f dB", in.limiterThreshDB); break;
+    case 3: tft.printf("Ratio: %.1f:1", in.limiterRatio); break;
+    case 4: tft.printf("Attack: %.2f ms", in.limiterAttackMs); break;
+    case 5: tft.printf("Release: %.1f ms", in.limiterReleaseMs); break;
+    default:
+      if (subParamIdx < 15) tft.printf("PEQ %u gain: %+.1f dB", subParamIdx - 5, in.peqGain[subParamIdx - 6]);
+      else if (subParamIdx == 15) tft.printf("Mute: %s", in.mute ? "ON" : "OFF");
+      else if (subParamIdx == 16) tft.printf("Phase invert: %s", in.phaseInvert ? "ON" : "OFF");
+      else tft.printf("Input mode: %s", currentPreset.inputMode == 0 ? "STEREO" : (currentPreset.inputMode == 1 ? "B=A" : "A+B MONO"));
+      break;
+  }
+  tft.setTextSize(1);
+  tft.setTextColor(ST77XX_YELLOW);
+  tft.setCursor(12, 105);
+  tft.print("Turn: adjust   Click: next parameter");
+  tft.setCursor(12, 125);
+  tft.print("Hold: switch input L/R");
+  tft.setCursor(12, 160);
+  tft.printf("PEQ frequency %.1f Hz, Q %.2f", in.peqFreq[subParamIdx >= 6 && subParamIdx < 15 ? subParamIdx - 6 : 0],
+             in.peqQ[subParamIdx >= 6 && subParamIdx < 15 ? subParamIdx - 6 : 0]);
+}
+
+void drawSystemScreen() {
+  tft.fillScreen(ST77XX_BLACK);
+  tft.fillRect(0, 0, 320, 28, 0x18E3);
+  tft.setTextColor(ST77XX_CYAN);
+  tft.setTextSize(2);
+  tft.setCursor(8, 6);
+  tft.printf("SYSTEM %u/4", subParamIdx + 1);
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setCursor(12, 58);
+  switch (subParamIdx) {
+    case 0: tft.printf("Master: %.1f dB", currentPreset.masterGainDB); break;
+    case 1: tft.printf("Link IN L/R: %s", currentPreset.linkInputAB ? "ON" : "OFF"); break;
+    case 2: tft.printf("Link OUT 1/2: %s", currentPreset.linkOut12 ? "ON" : "OFF"); break;
+    default: tft.printf("Link OUT 3/4: %s", currentPreset.linkOut34 ? "ON" : "OFF"); break;
+  }
+  tft.setTextSize(1);
+  tft.setCursor(12, 110);
+  tft.print("Turn: adjust / toggle   Click: next");
+  tft.setCursor(12, 130);
+  tft.print("Changes auto-save to active preset");
+}
+
 void handleUIControls() {
   static int lastEnc = 0;
   int diff = encoderPos - lastEnc;
@@ -661,7 +814,7 @@ void handleUIControls() {
       drawMainMenu9Tile();
     } else if (uiScreen == 2) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
-      float &g = currentPreset.out[activeOutCh].geqGain[subParamIdx];
+      float &g = currentPreset.out[activeOutCh].peqGain[subParamIdx];
       g = constrain(g + diff * 0.5f, -15.0f, 15.0f);
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
@@ -682,10 +835,40 @@ void handleUIControls() {
       drawXoverScreen();
     } else if (uiScreen == 4) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
-      currentPreset.out[activeOutCh].limThreshDB = constrain(currentPreset.out[activeOutCh].limThreshDB + diff * 0.5f, -24.0f, 0.0f);
+      currentPreset.out[activeOutCh].limThreshDB = constrain(currentPreset.out[activeOutCh].limThreshDB + diff * 0.5f, -40.0f, 0.0f);
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       needSaveNVS = true;
       drawLimiterScreen();
+    } else if (uiScreen == 5) {
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+      InputParams &in = currentPreset.in[activeInCh];
+      switch (subParamIdx) {
+        case 0: in.gainDB = constrain(in.gainDB + diff * 0.5f, -12.0f, 12.0f); break;
+        case 1: in.gateThreshDB = constrain(in.gateThreshDB + diff, -80.0f, -20.0f); break;
+        case 2: in.limiterThreshDB = constrain(in.limiterThreshDB + diff * 0.5f, -40.0f, 0.0f); break;
+        case 3: in.limiterRatio = constrain(in.limiterRatio + diff * 0.5f, 1.0f, 20.0f); break;
+        case 4: in.limiterAttackMs = constrain(in.limiterAttackMs + diff * 0.05f, 0.05f, 100.0f); break;
+        case 5: in.limiterReleaseMs = constrain(in.limiterReleaseMs + diff * 10.0f, 10.0f, 2000.0f); break;
+        default:
+          if (subParamIdx < 15) in.peqGain[subParamIdx - 6] = constrain(in.peqGain[subParamIdx - 6] + diff * 0.5f, -15.0f, 15.0f);
+          else if (subParamIdx == 15) in.mute = !in.mute;
+          else if (subParamIdx == 16) in.phaseInvert = !in.phaseInvert;
+          else currentPreset.inputMode = (currentPreset.inputMode + (diff > 0 ? 1 : 2)) % 3;
+          break;
+      }
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+      updateAllDSPFilters();
+      needSaveNVS = true;
+      drawInputScreen();
+    } else if (uiScreen == 6) {
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+      if (subParamIdx == 0) currentPreset.masterGainDB = constrain(currentPreset.masterGainDB - diff * 0.5f, -60.0f, 0.0f);
+      else if (subParamIdx == 1) currentPreset.linkInputAB = !currentPreset.linkInputAB;
+      else if (subParamIdx == 2) currentPreset.linkOut12 = !currentPreset.linkOut12;
+      else currentPreset.linkOut34 = !currentPreset.linkOut34;
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+      needSaveNVS = true;
+      drawSystemScreen();
     }
   }
 
@@ -695,8 +878,13 @@ void handleUIControls() {
     btnHeld = false;
   } else if (isPressed && !btnHeld && (millis() - btnDownTime >= 750)) {
     btnHeld = true;
-    uiScreen = 1;
-    drawMainMenu9Tile();
+    if (uiScreen == 5) {
+      activeInCh = (activeInCh + 1) % 2;
+      drawInputScreen();
+    } else {
+      uiScreen = 1;
+      drawMainMenu9Tile();
+    }
   } else if (!isPressed && btnDownTime > 0) {
     unsigned long pressDur = millis() - btnDownTime;
     btnDownTime = 0;
@@ -706,15 +894,24 @@ void handleUIControls() {
         drawMainMenu9Tile();
       } else if (uiScreen == 1) {
         if (selectedMenu == 0) { uiScreen = 0; tft.fillScreen(ST77XX_BLACK); }
+        else if (selectedMenu == 2) { uiScreen = 5; subParamIdx = 0; drawInputScreen(); }
+        else if (selectedMenu == 3) { uiScreen = 0; tft.fillScreen(ST77XX_BLACK); }
         else if (selectedMenu == 4) { uiScreen = 3; subParamIdx = 0; drawXoverScreen(); }
         else if (selectedMenu == 5) { uiScreen = 2; subParamIdx = 0; drawGEQScreen(); }
         else if (selectedMenu == 6) { uiScreen = 4; subParamIdx = 0; drawLimiterScreen(); }
+        else if (selectedMenu == 8) { uiScreen = 6; subParamIdx = 0; drawSystemScreen(); }
       } else if (uiScreen == 2) {
         subParamIdx = (subParamIdx + 1) % 9;
         drawGEQScreen();
       } else if (uiScreen == 3) {
         subParamIdx = (subParamIdx + 1) % 2;
         drawXoverScreen();
+      } else if (uiScreen == 5) {
+        subParamIdx = (subParamIdx + 1) % 18;
+        drawInputScreen();
+      } else if (uiScreen == 6) {
+        subParamIdx = (subParamIdx + 1) % 4;
+        drawSystemScreen();
       }
     }
   }
@@ -746,6 +943,9 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
   select,input[type=number],input[type=range]{background:#0d1117;color:#fff;border:1px solid var(--border);padding:6px;border-radius:4px}
   .geq-box{display:grid;grid-template-columns:repeat(9,1fr);gap:4px;text-align:center;margin-top:10px}
   .geq-col input[type=range]{writing-mode:bt-lr;-webkit-appearance:slider-vertical;width:20px;height:110px}
+  .peq-row{display:grid;grid-template-columns:32px minmax(88px,1fr) minmax(72px,.7fr) minmax(88px,1fr);gap:6px;align-items:center;margin:8px 0}
+  .peq-row input[type=number]{width:100%;box-sizing:border-box}
+  .peq-row input[type=range]{width:100%;padding:0}
   .btn{background:#238636;color:#fff;border:none;padding:8px 14px;border-radius:6px;cursor:pointer;font-weight:bold}
 </style></head><body>
 
@@ -765,9 +965,11 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
 <div class="tabs">
   <button class="tab-btn active" onclick="openTab('tab_xover',this)">X-Over & Delay</button>
-  <button class="tab-btn" onclick="openTab('tab_geq',this)">GEQ 9-Band</button>
-  <button class="tab-btn" onclick="openTab('tab_matrix',this)">Matrix & Input</button>
-  <button class="tab-btn" onclick="openTab('tab_lim',this)">Limiter</button>
+  <button class="tab-btn" onclick="openTab('tab_geq',this)">Output PEQ</button>
+  <button class="tab-btn" onclick="openTab('tab_input',this)">Input DSP</button>
+  <button class="tab-btn" onclick="openTab('tab_inputpeq',this)">Input PEQ</button>
+  <button class="tab-btn" onclick="openTab('tab_lim',this)">Dynamics</button>
+  <button class="tab-btn" onclick="openTab('tab_system',this)">Master / Link / Copy</button>
   <button class="tab-btn" onclick="openTab('tab_preset',this)">Preset</button>
 </div>
 
@@ -790,31 +992,72 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
     </div>
     <div><label>HPF (20-20k Hz):</label><br><input type="number" id="hpf" value="35" min="20" max="20000" onchange="sendDSP()"></div>
     <div><label>LPF (20-20k Hz):</label><br><input type="number" id="lpf" value="100" min="20" max="20000" onchange="sendDSP()"></div>
-    <div><label>Delay (0-25 ms):</label><br><input type="number" id="dly" value="0" step="0.05" min="0" max="25" onchange="sendDSP()"></div>
-    <div><label>Gain (-24..+12 dB):</label><br><input type="number" id="outGain" value="0" step="0.5" min="-24" max="12" onchange="sendDSP()"></div>
+    <div><label>Delay (0-300 ms):</label><br><input type="number" id="dly" value="0" step="0.5" min="0" max="300" onchange="sendDSP()"></div>
+    <div><label>Gain (-12..+12 dB):</label><br><input type="number" id="outGain" value="0" step="0.5" min="-12" max="12" onchange="sendDSP()"></div>
+    <div><label>Filter:</label><br><select id="xoverType" onchange="sendDSP()"><option value="0">Linkwitz-Riley</option><option value="1">Butterworth</option><option value="2">Bessel</option></select></div>
+    <div><label>Slope:</label><br><select id="xoverSlope" onchange="sendDSP()"><option value="12">12 dB/oct</option><option value="24">24 dB/oct</option><option value="48">48 dB/oct</option></select></div>
   </div>
 </div>
 
 <div id="tab_geq" class="panel">
-  <label>Graphic EQ 9-Band (-15 dB s/d +15 dB):</label>
-  <div class="geq-box" id="geqContainer"></div>
+  <label>Output PEQ 9-band · 16 Hz–20 kHz · ±15 dB · Q 0.4–12</label>
+  <div id="peqContainer"></div>
 </div>
 
-<div id="tab_matrix" class="panel">
+<div id="tab_input" class="panel">
+  <div class="row"><label>Pilih input:</label><select id="selIn" onchange="loadInputUI()"><option value="0">IN L / A</option><option value="1">IN R / B</option></select></div>
   <div class="row">
-    <div><label>Input A Gain (dB):</label><br><input type="number" id="inAGain" value="0" step="0.5" min="-24" max="12" onchange="sendInput(0)"></div>
-    <div><label>Input A Gate (dB):</label><br><input type="number" id="inAGate" value="-80" step="1" min="-80" max="-20" onchange="sendInput(0)"></div>
-    <div><label>Input B Gain (dB):</label><br><input type="number" id="inBGain" value="0" step="0.5" min="-24" max="12" onchange="sendInput(1)"></div>
-    <div><label>Input B Gate (dB):</label><br><input type="number" id="inBGate" value="-80" step="1" min="-80" max="-20" onchange="sendInput(1)"></div>
+    <div><label>Gain (±12 dB):</label><br><input type="number" id="inGain" value="0" step="0.5" min="-12" max="12" onchange="sendInput()"></div>
+    <div><label>Noise gate (dB):</label><br><input type="number" id="inGate" value="-50" step="1" min="-80" max="-20" onchange="sendInput()"></div>
+    <div><label>Mute:</label><br><input type="checkbox" id="inMute" onchange="sendInput()"></div>
+    <div><label>Invert phase:</label><br><input type="checkbox" id="inPhase" onchange="sendInput()"></div>
   </div>
+</div>
+
+<div id="tab_inputpeq" class="panel">
+  <div class="row"><label>Pilih input:</label><select id="selInPEQ" onchange="loadInputPEQ()"><option value="0">IN L / A</option><option value="1">IN R / B</option></select></div>
+  <label>Input PEQ 9-band · 16 Hz–20 kHz · ±15 dB · Q 0.4–12</label>
+  <div id="inputPeqContainer"></div>
 </div>
 
 <div id="tab_lim" class="panel">
   <div class="row">
-    <div><label>Threshold (-24..0 dB):</label><br><input type="number" id="limTh" value="0" step="0.5" min="-24" max="0" onchange="sendDSP()"></div>
+    <div><label>Output limiter threshold (-40..0 dB):</label><br><input type="number" id="limTh" value="0" step="0.5" min="-40" max="0" onchange="sendDSP()"></div>
+    <div><label>Output ratio (1:1..20:1):</label><br><input type="number" id="limRatio" value="10" step="0.5" min="1" max="20" onchange="sendDSP()"></div>
+    <div><label>Attack (ms):</label><br><input type="number" id="limAttack" value="1" step="0.05" min="0.05" max="100" onchange="sendDSP()"></div>
+    <div><label>Release (ms):</label><br><input type="number" id="limRelease" value="100" step="1" min="10" max="2000" onchange="sendDSP()"></div>
     <div><label>Mute Output:</label><br><input type="checkbox" id="outMute" onchange="sendDSP()"> Mute</div>
     <div><label>Phase Invert:</label><br><input type="checkbox" id="outPhase" onchange="sendDSP()"> 180°</div>
   </div>
+  <hr>
+  <div class="row"><label>Pilih input:</label><select id="selInDyn" onchange="loadInputUI()"><option value="0">IN L / A</option><option value="1">IN R / B</option></select></div>
+  <div class="row">
+    <div><label>Input limiter threshold:</label><br><input type="number" id="inLim" value="0" step="0.5" min="-40" max="0" onchange="sendInput()"></div>
+    <div><label>Input ratio:</label><br><input type="number" id="inRatio" value="10" step="0.5" min="1" max="20" onchange="sendInput()"></div>
+    <div><label>Input attack (ms):</label><br><input type="number" id="inAttack" value="5" step="0.05" min="0.05" max="100" onchange="sendInput()"></div>
+    <div><label>Input release (ms):</label><br><input type="number" id="inRelease" value="100" step="1" min="10" max="2000" onchange="sendInput()"></div>
+  </div>
+</div>
+
+<div id="tab_system" class="panel">
+  <div class="row">
+    <div><label>Input mode:</label><br><select id="inputMode" onchange="sendSystem()"><option value="0">Stereo independent</option><option value="1">B = A</option><option value="2">A + B mono (-6 dB)</option></select></div>
+    <div><label>Master volume (dB):</label><br><input type="number" id="masterGain" value="0" step="0.5" min="-60" max="0" onchange="sendSystem()"></div>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="linkInputs" onchange="sendSystem()"> Link IN L/R gain + mute</label>
+    <label><input type="checkbox" id="linkOut12" onchange="sendSystem()"> Link OUT 1/2 gain + mute</label>
+    <label><input type="checkbox" id="linkOut34" onchange="sendSystem()"> Link OUT 3/4 gain + mute</label>
+  </div>
+  <hr>
+  <div class="row">
+    <div><label>Copy source type:</label><br><select id="copyKind"><option value="out">Output</option><option value="in">Input</option></select></div>
+    <div><label>Source channel:</label><br><select id="copySrc"></select></div>
+    <div><label>Destination:</label><br><select id="copyDst"></select></div>
+    <button class="btn" onclick="copyChannel()">Copy channel</button>
+  </div>
+</div>
+
 </div>
 
 <div id="tab_preset" class="panel">
@@ -828,14 +1071,20 @@ const char INDEX_HTML[] PROGMEM = R"rawliteral(
 </div>
 
 <script>
-const freqs = ['32','64','125','250','500','1k','2k','4k','8k'];
-let geqHtml = '';
-freqs.forEach((f, idx) => {
-  geqHtml += `<div class="geq-col"><span id="gval_${idx}">0</span><br>
-  <input type="range" id="geq_${idx}" min="-15" max="15" step="0.5" value="0" oninput="updateGEQ(${idx},this.value)"><br>
-  <small>${f}</small></div>`;
-});
-document.getElementById('geqContainer').innerHTML = geqHtml;
+function buildPeqControls(containerId, kind){
+  let html='';
+  for(let b=0;b<9;b++){
+    html += `<div class="peq-row"><b>${b+1}</b>
+      <input type="number" id="${kind}Freq${b}" min="16" max="20000" step="0.5" value="${[32,64,125,250,500,1000,2000,4000,8000][b]}" aria-label="Frequency band ${b+1}" onchange="updatePeq('${kind}',${b},'freq',this.value)">
+      <input type="number" id="${kind}Q${b}" min="0.4" max="12" step="0.1" value="1" aria-label="Q band ${b+1}" onchange="updatePeq('${kind}',${b},'q',this.value)">
+      <input type="range" id="${kind}Gain${b}" min="-15" max="15" step="0.5" value="0" aria-label="Gain band ${b+1}" oninput="updatePeq('${kind}',${b},'g',this.value)">
+    </div>`;
+  }
+  document.getElementById(containerId).innerHTML=html;
+}
+buildPeqControls('peqContainer','out');
+buildPeqControls('inputPeqContainer','in');
+populateCopyOptions();
 
 function openTab(id, btn){
   document.querySelectorAll('.panel').forEach(p=>p.classList.remove('active'));
@@ -856,16 +1105,22 @@ function loadChannelUI(){
     document.getElementById('outMute').checked = d.mute == 1;
     document.getElementById('outPhase').checked = d.phase == 1;
     for(let b=0; b<9; b++){
-      document.getElementById('geq_'+b).value = d.geq[b];
-      document.getElementById('gval_'+b).innerText = d.geq[b];
+      document.getElementById('outFreq'+b).value = d.peqFreq[b];
+      document.getElementById('outQ'+b).value = d.peqQ[b];
+      document.getElementById('outGain'+b).value = d.peqGain[b];
     }
+    document.getElementById('limRatio').value=d.ratio;
+    document.getElementById('limAttack').value=d.attack;
+    document.getElementById('limRelease').value=d.release;
+    document.getElementById('xoverType').value=d.xoverType;
+    document.getElementById('xoverSlope').value=d.xoverSlope;
   });
 }
 
-function updateGEQ(band, val){
-  document.getElementById('gval_'+band).innerText = val;
+function updatePeq(kind, band, field, val){
   let ch = document.getElementById('selCh').value;
-  fetch(`/api/geq?ch=${ch}&b=${band}&g=${val}`);
+  if(kind==='in') ch=document.getElementById('selInPEQ').value;
+  fetch(`/${kind==='in'?'api/input-peq':'api/peq'}?ch=${ch}&b=${band}&${field}=${encodeURIComponent(val)}`);
 }
 
 function sendDSP(){
@@ -878,16 +1133,90 @@ function sendDSP(){
   let th = document.getElementById('limTh').value;
   let mt = document.getElementById('outMute').checked ? 1 : 0;
   let ph = document.getElementById('outPhase').checked ? 1 : 0;
-  fetch(`/api/out?ch=${ch}&src=${src}&hpf=${h}&lpf=${l}&dly=${d}&gain=${g}&lim=${th}&mute=${mt}&phase=${ph}`);
+  let ratio=document.getElementById('limRatio').value, attack=document.getElementById('limAttack').value, release=document.getElementById('limRelease').value;
+  let type=document.getElementById('xoverType').value, slope=document.getElementById('xoverSlope').value;
+  fetch(`/api/out?ch=${ch}&src=${src}&hpf=${h}&lpf=${l}&dly=${d}&gain=${g}&lim=${th}&ratio=${ratio}&attack=${attack}&release=${release}&type=${type}&slope=${slope}&mute=${mt}&phase=${ph}`);
 }
 
-function sendInput(ch){
-  let g = document.getElementById(ch==0?'inAGain':'inBGain').value;
-  let gt = document.getElementById(ch==0?'inAGate':'inBGate').value;
-  fetch(`/api/in?ch=${ch}&gain=${g}&gate=${gt}`);
+function syncInputSelection(ch){
+  ['selIn','selInPEQ','selInDyn'].forEach(id=>document.getElementById(id).value=ch);
+  loadInputUI();
+}
+function loadInputUI(){
+  let ch=document.getElementById('selIn').value;
+  fetch('/api/input-state?ch='+ch).then(r=>r.json()).then(d=>{
+    document.getElementById('inGain').value=d.gain;
+    document.getElementById('inGate').value=d.gate;
+    document.getElementById('inMute').checked=d.mute==1;
+    document.getElementById('inPhase').checked=d.phase==1;
+    document.getElementById('inLim').value=d.lim;
+    document.getElementById('inRatio').value=d.ratio;
+    document.getElementById('inAttack').value=d.attack;
+    document.getElementById('inRelease').value=d.release;
+  });
+  loadInputPEQ();
+}
+function loadInputPEQ(){
+  let ch=document.getElementById('selInPEQ').value;
+  fetch('/api/input-state?ch='+ch).then(r=>r.json()).then(d=>{
+    for(let b=0;b<9;b++){
+      document.getElementById('inFreq'+b).value=d.peqFreq[b];
+      document.getElementById('inQ'+b).value=d.peqQ[b];
+      document.getElementById('inGain'+b).value=d.peqGain[b];
+    }
+  });
+}
+function sendInput(){
+  let ch=document.getElementById('selIn').value;
+  let params=new URLSearchParams({
+    ch, gain:document.getElementById('inGain').value, gate:document.getElementById('inGate').value,
+    lim:document.getElementById('inLim').value, ratio:document.getElementById('inRatio').value,
+    attack:document.getElementById('inAttack').value, release:document.getElementById('inRelease').value,
+    mute:document.getElementById('inMute').checked?1:0, phase:document.getElementById('inPhase').checked?1:0
+  });
+  fetch('/api/in?'+params);
+}
+function sendSystem(){
+  let params=new URLSearchParams({
+    master:document.getElementById('masterGain').value, mode:document.getElementById('inputMode').value,
+    linkIn:document.getElementById('linkInputs').checked?1:0,
+    link12:document.getElementById('linkOut12').checked?1:0,
+    link34:document.getElementById('linkOut34').checked?1:0
+  });
+  fetch('/api/system?'+params);
+}
+function loadSystemUI(){
+  fetch('/api/system-state').then(r=>r.json()).then(d=>{
+    document.getElementById('masterGain').value=d.master;
+    document.getElementById('inputMode').value=d.mode;
+    document.getElementById('linkInputs').checked=d.linkIn==1;
+    document.getElementById('linkOut12').checked=d.link12==1;
+    document.getElementById('linkOut34').checked=d.link34==1;
+  });
+}
+function populateCopyOptions(){
+  let kind=document.getElementById('copyKind').value;
+  let src=document.getElementById('copySrc'), dst=document.getElementById('copyDst');
+  let count=kind==='in'?2:4, label=kind==='in'?'IN':'OUT';
+  src.innerHTML=''; dst.innerHTML='';
+  for(let i=0;i<count;i++){
+    src.add(new Option(`${label} ${i+1}`,i));
+    dst.add(new Option(`${label} ${i+1}`,i));
+  }
+  if(kind==='out') dst.add(new Option('ALL OUTPUTS',4));
+  src.value=document.getElementById('selCh').value;
+}
+function copyChannel(){
+  let kind=document.getElementById('copyKind').value;
+  let src=document.getElementById('copySrc').value, dst=document.getElementById('copyDst').value;
+  if(src===dst || !confirm(`Copy ${kind.toUpperCase()} ${Number(src)+1} to ${dst==4?'all outputs':kind.toUpperCase()+' '+(Number(dst)+1)}?`)) return;
+  fetch(`/api/copy?kind=${kind}&src=${src}&dst=${dst}`).then(r=>{
+    if(!r.ok) throw new Error('Copy gagal');
+    return r.text();
+  }).then(()=>{loadChannelUI();loadInputUI();alert('Kanal berhasil disalin.');}).catch(e=>alert(e.message));
 }
 
-function setPreset(p){ fetch('/api/preset?idx='+p).then(()=>{ loadChannelUI(); alert('Preset dimuat!'); }); }
+function setPreset(p){ fetch('/api/preset?idx='+p).then(()=>{ loadChannelUI();loadInputUI();loadSystemUI(); alert('Preset dimuat!'); }); }
 function saveNVS(){
   fetch('/api/save')
     .then(r=>{ if(!r.ok) throw new Error('HTTP '+r.status); return r.text(); })
@@ -895,7 +1224,11 @@ function saveNVS(){
     .catch(e=>alert('Gagal menyimpan preset: '+e.message));
 }
 
-window.onload = loadChannelUI;
+document.getElementById('selIn').onchange=()=>syncInputSelection(document.getElementById('selIn').value);
+document.getElementById('selInPEQ').onchange=()=>syncInputSelection(document.getElementById('selInPEQ').value);
+document.getElementById('selInDyn').onchange=()=>syncInputSelection(document.getElementById('selInDyn').value);
+document.getElementById('copyKind').onchange=populateCopyOptions;
+window.onload = ()=>{loadChannelUI();loadInputUI();loadSystemUI();};
 
 setInterval(()=>{
   fetch('/api/meters').then(r=>r.json()).then(d=>{
@@ -933,11 +1266,37 @@ void setupWebServer() {
   server.on("/api/state", []() {
     int ch = constrain(server.arg("ch").toInt(), 0, 3);
     OutputParams &o = currentPreset.out[ch];
-    char json[320];
+    char json[900];
     snprintf(json, sizeof(json),
-      "{\"src\":%d,\"hpf\":%.1f,\"lpf\":%.1f,\"dly\":%.2f,\"gain\":%.1f,\"lim\":%.1f,\"mute\":%d,\"phase\":%d,\"geq\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f]}",
-      o.routeSrc, o.hpfFreq, o.lpfFreq, o.delayMs, o.gainDB, o.limThreshDB, o.mute ? 1 : 0, o.phaseInvert ? 1 : 0,
-      o.geqGain[0], o.geqGain[1], o.geqGain[2], o.geqGain[3], o.geqGain[4], o.geqGain[5], o.geqGain[6], o.geqGain[7], o.geqGain[8]);
+      "{\"src\":%d,\"hpf\":%.1f,\"lpf\":%.1f,\"dly\":%.2f,\"gain\":%.1f,\"lim\":%.1f,\"ratio\":%.1f,\"attack\":%.2f,\"release\":%.1f,\"mute\":%d,\"phase\":%d,\"xoverType\":%u,\"xoverSlope\":%u,\"peqFreq\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"peqQ\":[%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f],\"peqGain\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f]}",
+      o.routeSrc, o.hpfFreq, o.lpfFreq, o.delayMs, o.gainDB, o.limThreshDB, o.limiterRatio,
+      o.limiterAttackMs, o.limiterReleaseMs, o.mute ? 1 : 0, o.phaseInvert ? 1 : 0, o.xoverType, o.xoverSlope,
+      o.peqFreq[0], o.peqFreq[1], o.peqFreq[2], o.peqFreq[3], o.peqFreq[4], o.peqFreq[5], o.peqFreq[6], o.peqFreq[7], o.peqFreq[8],
+      o.peqQ[0], o.peqQ[1], o.peqQ[2], o.peqQ[3], o.peqQ[4], o.peqQ[5], o.peqQ[6], o.peqQ[7], o.peqQ[8],
+      o.peqGain[0], o.peqGain[1], o.peqGain[2], o.peqGain[3], o.peqGain[4], o.peqGain[5], o.peqGain[6], o.peqGain[7], o.peqGain[8]);
+    server.send(200, "application/json", json);
+  });
+
+  server.on("/api/input-state", []() {
+    int ch = constrain(server.arg("ch").toInt(), 0, 1);
+    InputParams &in = currentPreset.in[ch];
+    char json[700];
+    snprintf(json, sizeof(json),
+      "{\"gain\":%.1f,\"gate\":%.1f,\"mute\":%d,\"phase\":%d,\"lim\":%.1f,\"ratio\":%.1f,\"attack\":%.2f,\"release\":%.1f,\"peqFreq\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f],\"peqQ\":[%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f,%.2f],\"peqGain\":[%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f]}",
+      in.gainDB, in.gateThreshDB, in.mute ? 1 : 0, in.phaseInvert ? 1 : 0,
+      in.limiterThreshDB, in.limiterRatio, in.limiterAttackMs, in.limiterReleaseMs,
+      in.peqFreq[0], in.peqFreq[1], in.peqFreq[2], in.peqFreq[3], in.peqFreq[4], in.peqFreq[5], in.peqFreq[6], in.peqFreq[7], in.peqFreq[8],
+      in.peqQ[0], in.peqQ[1], in.peqQ[2], in.peqQ[3], in.peqQ[4], in.peqQ[5], in.peqQ[6], in.peqQ[7], in.peqQ[8],
+      in.peqGain[0], in.peqGain[1], in.peqGain[2], in.peqGain[3], in.peqGain[4], in.peqGain[5], in.peqGain[6], in.peqGain[7], in.peqGain[8]);
+    server.send(200, "application/json", json);
+  });
+
+  server.on("/api/system-state", []() {
+    char json[180];
+    snprintf(json, sizeof(json),
+      "{\"master\":%.1f,\"mode\":%u,\"linkIn\":%d,\"link12\":%d,\"link34\":%d,\"preset\":%u}",
+      currentPreset.masterGainDB, currentPreset.inputMode, currentPreset.linkInputAB ? 1 : 0,
+      currentPreset.linkOut12 ? 1 : 0, currentPreset.linkOut34 ? 1 : 0, activePresetIdx);
     server.send(200, "application/json", json);
   });
 
@@ -958,10 +1317,23 @@ void setupWebServer() {
       if (server.hasArg("hpf"))   currentPreset.out[ch].hpfFreq = clampFloat(server.arg("hpf").toFloat(), 20.0f, 18000.0f);
       if (server.hasArg("lpf"))   currentPreset.out[ch].lpfFreq = clampFloat(server.arg("lpf").toFloat(), 40.0f, 20000.0f);
       if (server.hasArg("dly"))   currentPreset.out[ch].delayMs = clampFloat(server.arg("dly").toFloat(), 0.0f, MAX_DELAY_MS);
-      if (server.hasArg("gain"))  currentPreset.out[ch].gainDB = clampFloat(server.arg("gain").toFloat(), -24.0f, 12.0f);
-      if (server.hasArg("lim"))   currentPreset.out[ch].limThreshDB = clampFloat(server.arg("lim").toFloat(), -24.0f, 0.0f);
+      if (server.hasArg("gain"))  currentPreset.out[ch].gainDB = clampFloat(server.arg("gain").toFloat(), -12.0f, 12.0f);
+      if (server.hasArg("lim"))   currentPreset.out[ch].limThreshDB = clampFloat(server.arg("lim").toFloat(), -40.0f, 0.0f);
+      if (server.hasArg("ratio")) currentPreset.out[ch].limiterRatio = clampFloat(server.arg("ratio").toFloat(), 1.0f, 20.0f);
+      if (server.hasArg("attack")) currentPreset.out[ch].limiterAttackMs = clampFloat(server.arg("attack").toFloat(), 0.05f, 100.0f);
+      if (server.hasArg("release")) currentPreset.out[ch].limiterReleaseMs = clampFloat(server.arg("release").toFloat(), 10.0f, 2000.0f);
+      if (server.hasArg("type")) currentPreset.out[ch].xoverType = constrain(server.arg("type").toInt(), 0, 2);
+      if (server.hasArg("slope")) {
+        int slope = server.arg("slope").toInt();
+        currentPreset.out[ch].xoverSlope = slope == 12 ? 12 : (slope == 48 ? 48 : 24);
+      }
       if (server.hasArg("mute"))  currentPreset.out[ch].mute = server.arg("mute").toInt() != 0;
       if (server.hasArg("phase")) currentPreset.out[ch].phaseInvert = server.arg("phase").toInt() != 0;
+      if ((ch < 2 && currentPreset.linkOut12) || (ch >= 2 && currentPreset.linkOut34)) {
+        int linkedCh = ch ^ 1;
+        if (server.hasArg("gain")) currentPreset.out[linkedCh].gainDB = currentPreset.out[ch].gainDB;
+        if (server.hasArg("mute")) currentPreset.out[linkedCh].mute = currentPreset.out[ch].mute;
+      }
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
       needSaveNVS = true;
@@ -975,7 +1347,7 @@ void setupWebServer() {
     int b  = server.arg("b").toInt();
     if (ch >= 0 && ch < 4 && b >= 0 && b < 9) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
-      currentPreset.out[ch].geqGain[b] = clampFloat(server.arg("g").toFloat(), -15.0f, 15.0f);
+      currentPreset.out[ch].peqGain[b] = clampFloat(server.arg("g").toFloat(), -15.0f, 15.0f);
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
       needSaveNVS = true;
@@ -989,8 +1361,8 @@ void setupWebServer() {
     int p  = server.arg("b").toInt();
     if (ch >= 0 && ch < 4 && p >= 0 && p < 5) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
-      if (server.hasArg("freq")) currentPreset.out[ch].peqFreq[p] = clampFloat(server.arg("freq").toFloat(), 20.0f, 20000.0f);
-      if (server.hasArg("q")) currentPreset.out[ch].peqQ[p] = clampFloat(server.arg("q").toFloat(), 0.2f, 20.0f);
+      if (server.hasArg("freq")) currentPreset.out[ch].peqFreq[p] = clampFloat(server.arg("freq").toFloat(), 16.0f, 20000.0f);
+      if (server.hasArg("q")) currentPreset.out[ch].peqQ[p] = clampFloat(server.arg("q").toFloat(), 0.4f, 12.0f);
       if (server.hasArg("g")) currentPreset.out[ch].peqGain[p] = clampFloat(server.arg("g").toFloat(), -15.0f, 15.0f);
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
       updateAllDSPFilters();
@@ -1004,15 +1376,83 @@ void setupWebServer() {
     int ch = server.arg("ch").toInt();
     if (ch >= 0 && ch < 2) {
       if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
-      currentPreset.in[ch].gainDB = clampFloat(server.arg("gain").toFloat(), -24.0f, 12.0f);
-      currentPreset.in[ch].gateThreshDB = clampFloat(server.arg("gate").toFloat(), -80.0f, -20.0f);
+      InputParams &in = currentPreset.in[ch];
+      if (server.hasArg("gain")) in.gainDB = clampFloat(server.arg("gain").toFloat(), -12.0f, 12.0f);
+      if (server.hasArg("gate")) in.gateThreshDB = clampFloat(server.arg("gate").toFloat(), -80.0f, -20.0f);
+      if (server.hasArg("lim")) in.limiterThreshDB = clampFloat(server.arg("lim").toFloat(), -40.0f, 0.0f);
+      if (server.hasArg("ratio")) in.limiterRatio = clampFloat(server.arg("ratio").toFloat(), 1.0f, 20.0f);
+      if (server.hasArg("attack")) in.limiterAttackMs = clampFloat(server.arg("attack").toFloat(), 0.05f, 100.0f);
+      if (server.hasArg("release")) in.limiterReleaseMs = clampFloat(server.arg("release").toFloat(), 10.0f, 2000.0f);
       if (server.hasArg("mute")) currentPreset.in[ch].mute = server.arg("mute").toInt() != 0;
       if (server.hasArg("phase")) currentPreset.in[ch].phaseInvert = server.arg("phase").toInt() != 0;
+      if (currentPreset.linkInputAB) {
+        int linkedCh = ch ^ 1;
+        if (server.hasArg("gain")) currentPreset.in[linkedCh].gainDB = in.gainDB;
+        if (server.hasArg("mute")) currentPreset.in[linkedCh].mute = in.mute;
+      }
       if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+      updateAllDSPFilters();
       needSaveNVS = true;
       lastEditTime = millis();
     }
     server.send(200, "text/plain", "OK");
+  });
+
+  server.on("/api/input-peq", []() {
+    int ch = server.arg("ch").toInt();
+    int band = server.arg("b").toInt();
+    if (ch >= 0 && ch < 2 && band >= 0 && band < 9) {
+      if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+      InputParams &in = currentPreset.in[ch];
+      if (server.hasArg("freq")) in.peqFreq[band] = clampFloat(server.arg("freq").toFloat(), 16.0f, 20000.0f);
+      if (server.hasArg("q")) in.peqQ[band] = clampFloat(server.arg("q").toFloat(), 0.4f, 12.0f);
+      if (server.hasArg("g")) in.peqGain[band] = clampFloat(server.arg("g").toFloat(), -15.0f, 15.0f);
+      if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+      updateAllDSPFilters();
+      needSaveNVS = true;
+      lastEditTime = millis();
+    }
+    server.send(200, "text/plain", "OK");
+  });
+
+  server.on("/api/system", []() {
+    if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+    if (server.hasArg("master")) currentPreset.masterGainDB = clampFloat(server.arg("master").toFloat(), -60.0f, 0.0f);
+    if (server.hasArg("mode")) currentPreset.inputMode = constrain(server.arg("mode").toInt(), 0, 2);
+    if (server.hasArg("linkIn")) currentPreset.linkInputAB = server.arg("linkIn").toInt() != 0;
+    if (server.hasArg("link12")) currentPreset.linkOut12 = server.arg("link12").toInt() != 0;
+    if (server.hasArg("link34")) currentPreset.linkOut34 = server.arg("link34").toInt() != 0;
+    if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+    needSaveNVS = true;
+    lastEditTime = millis();
+    server.send(200, "text/plain", "OK");
+  });
+
+  server.on("/api/copy", []() {
+    String kind = server.arg("kind");
+    int src = server.arg("src").toInt();
+    int dst = server.arg("dst").toInt();
+    bool valid = false;
+    if (presetMutex != NULL) xSemaphoreTake(presetMutex, portMAX_DELAY);
+    if (kind == "out" && src >= 0 && src < 4 && dst >= 0 && dst <= 4 && dst != src) {
+      OutputParams copied = currentPreset.out[src];
+      if (dst == 4) {
+        for (int ch = 0; ch < 4; ch++) if (ch != src) currentPreset.out[ch] = copied;
+      } else {
+        currentPreset.out[dst] = copied;
+      }
+      valid = true;
+    } else if (kind == "in" && src >= 0 && src < 2 && dst >= 0 && dst < 2 && dst != src) {
+      currentPreset.in[dst] = currentPreset.in[src];
+      valid = true;
+    }
+    if (presetMutex != NULL) xSemaphoreGive(presetMutex);
+    if (valid) {
+      updateAllDSPFilters();
+      needSaveNVS = true;
+      lastEditTime = millis();
+    }
+    server.send(valid ? 200 : 400, "text/plain", valid ? "COPIED" : "INVALID");
   });
 
   server.on("/api/preset", []() {

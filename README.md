@@ -8,6 +8,13 @@ Firmware Digital Loudspeaker Management System (DLMS) 2-Input 4-Output berbasis 
 - I2S0 menjadi master untuk BCLK, LRCLK, dan MCLK.
 - I2S1 menjadi slave TX menggunakan BCLK dan LRCLK dari I2S0.
 - Format slot: 32-bit stereo I2S Philips.
+- Firmware/display wiring tetap untuk ST7789 240×320; tidak kompatibel langsung dengan ST7796 320×480.
+
+## Fitur DSP
+- Input L/R: gain ±12 dB, mute, phase invert, input modes Stereo / B=A / A+B, 9-band parametric EQ, noise gate, limiter dengan threshold, ratio, attack, dan release.
+- Output 1–4: matrix routing, gain ±12 dB, mute, phase invert, delay 0–300 ms, crossover HPF/LPF dengan Linkwitz–Riley/Butterworth/Bessel dan slope 12/24/48 dB per octave, 9-band parametric EQ, noise gate, limiter, serta master volume 0 sampai -60 dB.
+- Preset menyimpan parameter semua kanal; input/output link membagikan gain dan mute tanpa menggabungkan EQ atau crossover. Web UI menyediakan salin kanal ke kanal lain atau ke semua output.
+- Buka web UI di `http://192.168.4.1`; perubahan tersimpan otomatis setelah jeda, dan tersedia tombol simpan preset aktif.
 
 ## Struktur Folder
 - `DLMS_ESP32S3_2x4.ino` : File utama untuk kompilasi menggunakan **Arduino IDE**.
